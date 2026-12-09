@@ -1,5 +1,5 @@
 [project]
-name = "nismod-tfm"
+name = "transport-flow-model"
 dynamic = ["version"]
 description = "NISMOD transport flow model"
 readme = "README.md"
@@ -67,7 +67,7 @@ extension-test = "cargo test"
 extension-bench = "cargo bench"
 lint = "ruff check"
 format = "ruff format"
-test = "python -m pytest tests"
+test = { cmd = "python -m pytest tests -n 2 --cov=transport_flow_model --cov-report=term", depends-on = ["extension-build"] }
 
 [tool.pixi.feature.doc.tasks]
 docs = "cd docs && make html"
