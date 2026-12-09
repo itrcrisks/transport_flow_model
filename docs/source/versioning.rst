@@ -4,7 +4,7 @@ Versioning and deprecation
 Semantic versioning
 -------------------
 
-``transport-flow-model`` follows `Semantic Versioning 2.0.0
+``nismod-tfm`` (imported as ``transport_flow_model``) follows `Semantic Versioning 2.0.0
 <https://semver.org/spec/v2.0.0.html>`_. The **public API** is the set of
 names exported at the top of the ``transport_flow_model`` package (its
 ``__all__``), together with the documented behaviour of the command-line

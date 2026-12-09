@@ -1,5 +1,5 @@
 [project]
-name = "transport-flow-model"
+name = "nismod-tfm"
 dynamic = ["version"]
 description = "NISMOD transport flow model"
 readme = "README.md"
@@ -61,7 +61,7 @@ channels = ["conda-forge"]
 platforms = ["linux-64"]
 
 [tool.pixi.pypi-dependencies]
-transport-flow-model = { path = ".", editable = true }
+nismod-tfm = { path = ".", editable = true }
 
 [tool.pixi.tasks]
 
