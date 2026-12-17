@@ -79,8 +79,7 @@ def _legacy_congestion_costs(
     missing = sorted(required_columns - set(links.column_names))
     if missing:
         raise ValueError(
-            "Legacy congestion assignment requires link columns: "
-            f"{', '.join(missing)}"
+            f"Legacy congestion assignment requires link columns: {', '.join(missing)}"
         )
 
     def float_column(name: str) -> np.ndarray:

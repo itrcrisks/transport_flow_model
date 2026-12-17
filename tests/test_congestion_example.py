@@ -13,9 +13,9 @@ NETWORK_EDGE_LIMIT = 100
 
 
 def congestion_example_data() -> tuple[pd.DataFrame, pd.DataFrame]:
-    network_data = pd.read_csv(EXAMPLE_DATA / "network" / "congestion_network_NI.csv").head(
-        NETWORK_EDGE_LIMIT
-    )
+    network_data = pd.read_csv(
+        EXAMPLE_DATA / "network" / "congestion_network_NI.csv"
+    ).head(NETWORK_EDGE_LIMIT)
     node_ids = set(network_data["edge_from"]) | set(network_data["edge_to"])
     od_data = pd.read_csv(EXAMPLE_DATA / "od" / "congestion_od_NI.csv")
     od_data = od_data.loc[
