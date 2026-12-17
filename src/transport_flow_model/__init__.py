@@ -10,7 +10,8 @@ from .constraints import (
     od_fit,
     scale_to_aggregate,
 )
-from .convergence import link_costs, relative_gap
+from .convergence import ConvergenceWarning, link_costs, relative_gap
+from .costs import BPR, Conical, SpeedFlow, beckmann_objective
 from .demand import Demand
 from .disruption import (
     DisruptionResults,
@@ -31,7 +32,10 @@ except PackageNotFoundError:  # pragma: no cover - package not installed
     __version__ = "unknown"
 
 __all__ = [
+    "BPR",
     "AssignmentResult",
+    "Conical",
+    "ConvergenceWarning",
     "Demand",
     "DisruptionResults",
     "LinkDelta",
@@ -41,9 +45,11 @@ __all__ = [
     "RunConfig",
     "Scenario",
     "ScenarioResult",
+    "SpeedFlow",
     "__version__",
     "aggregate_od",
     "assign",
+    "beckmann_objective",
     "calibrate_radiation",
     "common_part_of_commuters",
     "compute_losses",

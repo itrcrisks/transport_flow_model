@@ -30,6 +30,19 @@ Assignment
    :members:
    :undoc-members:
 
+Cost functions
+--------------
+
+.. automodule:: transport_flow_model.costs
+   :members:
+
+Convergence
+-----------
+
+.. automodule:: transport_flow_model.convergence
+   :members:
+   :undoc-members:
+
 Disruption
 ----------
 

@@ -199,6 +199,9 @@ def radiation_flows(
 ) -> np.ndarray:
     """Dense ``Z x Z`` matrix of flows ``T_ij = T_i * P_ij``.
 
+    Parameters not listed here are as for :func:`radiation_probabilities`.
+    The default ``normalisation="row"`` distributes all production.
+
     Parameters
     ----------
     production : numpy.ndarray
@@ -210,9 +213,6 @@ def radiation_flows(
     min_flow : float
         Flows below this are dropped and the dropped total is spread back
         over each origin's remaining destinations (origin totals kept).
-
-    Other parameters are as for :func:`radiation_probabilities`. The default
-    ``normalisation="row"`` distributes all production.
 
     Examples
     --------

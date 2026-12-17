@@ -20,6 +20,12 @@ extensions = [
     "sphinx.ext.napoleon",
 ]
 
+# Docstring examples use the public API names without importing them.
+doctest_global_setup = """
+import numpy as np
+from transport_flow_model import *  # noqa: F403
+"""
+
 autodoc_member_order = "bysource"
 autodoc_typehints = "description"
 
