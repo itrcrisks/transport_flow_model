@@ -1086,15 +1086,9 @@ fn od_flows_batch(rows: &[OdFlow], network: &PreparedNetwork) -> Result<RecordBa
         Field::new("origin_id", network.node_kind.data_type(), false),
         Field::new("destination_id", network.node_kind.data_type(), false),
         Field::new("flow", DataType::Float64, false),
-        Field::new(
-            "edge_path",
-            DataType::List(Arc::new(Field::new(
-                "item",
-                network.edge_kind.data_type(),
-                true,
-            ))),
-            false,
-        ),
+        // The path array picks its own string width (see `edge_path_array`),
+        // so the schema takes its type from the array.
+        Field::new("edge_path", edge_path.data_type().clone(), false),
         Field::new("cost", DataType::Float64, false),
     ]));
     RecordBatch::try_new(
@@ -1225,8 +1219,39 @@ fn external_edge_id(network: &PreparedNetwork, id: usize) -> Result<&ExternalId,
         .ok_or_else(|| format!("internal edge id {id} has no external id"))
 }
 
+/// Arrow's `List` and `Utf8` arrays address their contents with 32-bit
+/// offsets, so neither may hold more than this many elements or bytes.
+const MAX_32BIT_OFFSET: usize = i32::MAX as usize;
+
+/// The `edge_path` column: one list of external edge ids per row.
+///
+/// String ids are written as `Utf8`, or as `LargeUtf8` when the ids would
+/// pass the 2 GiB that `Utf8` can address (or the input ids were already
+/// `LargeUtf8`). Path lists with more than `i32::MAX` link ids in total are
+/// an error rather than an overflow.
 fn edge_path_array(rows: &[OdFlow], network: &PreparedNetwork) -> Result<ArrayRef, String> {
-    match network.edge_kind {
+    edge_path_array_with_limit(rows, network, MAX_32BIT_OFFSET)
+}
+
+/// [`edge_path_array`] with the offset limit as a parameter, so tests can
+/// reach it without gigabytes of paths.
+fn edge_path_array_with_limit(
+    rows: &[OdFlow],
+    network: &PreparedNetwork,
+    limit: usize,
+) -> Result<ArrayRef, String> {
+    let total_links = rows.iter().map(|row| row.edge_path.len()).sum::<usize>();
+    if total_links > limit {
+        return Err(format!(
+            "the paths hold {total_links} link ids in total, more than the {limit} \
+             one path table can hold; assign without paths, or in parts"
+        ));
+    }
+    let edge_kind = match network.edge_kind {
+        IdKind::Utf8 if string_path_bytes(rows, network) > limit => IdKind::LargeUtf8,
+        kind => kind,
+    };
+    match edge_kind {
         IdKind::Utf8 => {
             let mut builder = ListBuilder::new(StringBuilder::new());
             for row in rows {
@@ -1406,6 +1431,17 @@ fn external_id_array<'a>(
             Ok(Arc::new(builder.finish()) as ArrayRef)
         }
     }
+}
+
+/// Total bytes of the string edge ids in `rows`' paths.
+fn string_path_bytes(rows: &[OdFlow], network: &PreparedNetwork) -> usize {
+    rows.iter()
+        .flat_map(|row| &row.edge_path)
+        .map(|edge_id| match network.edge_ids.get(*edge_id) {
+            Some(ExternalId::String(value)) => value.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 fn append_string_id(builder: &mut StringBuilder, value: &ExternalId) -> Result<(), String> {
@@ -1694,6 +1730,34 @@ mod tests {
     }
 
     #[test]
+    fn string_paths_widen_rather_than_overflow() {
+        let network = prepare_network_batches(&[string_network_batch()]).unwrap();
+        let rows = vec![OdFlow {
+            origin: 0,
+            destination: 1,
+            flow: 7.0,
+            edge_path: vec![1, 2],
+            cost: 8.0,
+        }];
+        let fits = edge_path_array_with_limit(&rows, &network, 1000).unwrap();
+        assert_eq!(
+            fits.data_type(),
+            &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
+        );
+        // The ids "AC" and "CB" are 4 bytes: past a limit of 3 bytes they go
+        // to LargeUtf8 rather than overflowing.
+        let widened = edge_path_array_with_limit(&rows, &network, 3).unwrap();
+        assert_eq!(
+            widened.data_type(),
+            &DataType::List(Arc::new(Field::new("item", DataType::LargeUtf8, true)))
+        );
+        // Two link ids in all: past a limit of 1, the list offsets would
+        // overflow, which is an error.
+        let error = edge_path_array_with_limit(&rows, &network, 1).unwrap_err();
+        assert!(error.contains("link ids in total"));
+    }
+
+    #[test]
     fn writes_decoded_string_allocation_outputs() {
         let network = prepare_network_batches(&[string_network_batch()]).unwrap();
         let output = AllocationOutput {
@@ -1713,6 +1777,7 @@ mod tests {
                 flow: 7.0,
             }],
             unassigned_od: Vec::new(),
+            report: Default::default(),
         };
 
         let (od_flows, network_flows, _) = allocation_to_batches(&output, &network).unwrap();

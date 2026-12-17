@@ -243,9 +243,19 @@ def test_prepared_network_matches_free_functions():
     )
     prepared = core.prepare(network)
     for _ in range(2):  # reuse must not change the answer
-        assert prepared.allocate(od, capacity_constrained=True) == core.allocate(
-            network, od, capacity_constrained=True
-        )
+        assert _without_timings(
+            prepared.allocate(od, capacity_constrained=True)
+        ) == _without_timings(core.allocate(network, od, capacity_constrained=True))
+
+
+def _without_timings(result):
+    """An allocation result without the wall times in its round report."""
+    report = result["report"]
+    rounds = [
+        {key: value for key, value in stats.items() if key != "seconds"}
+        for stats in report["rounds"]
+    ]
+    return {**result, "report": {**report, "rounds": rounds}}
 
 
 def test_prepared_network_does_not_leak_unknown_demand_ids():

@@ -1,6 +1,8 @@
 pub mod arrow_ffi;
 pub mod core;
 
+use std::sync::Mutex;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyModule};
@@ -44,31 +46,113 @@ impl PyPreparedNetwork {
         self.inner.set_costs(&costs).map_err(PyValueError::new_err)
     }
 
+    /// Allocate OD demand; see `transport_flow_model.core.allocate`.
+    ///
+    /// The shortest-path searches run without the GIL, on `threads` threads.
+    /// `progress`, if given, is called with a dict of round statistics after
+    /// each round of capacity-constrained allocation. Ctrl-C, or an exception
+    /// raised by `progress`, stops the allocation after the current round
+    /// and is raised here.
+    #[pyo3(signature = (
+        od,
+        capacity_constrained,
+        directed,
+        max_rounds=None,
+        residual_tolerance=0.0,
+        min_residual_flow=0.0,
+        threads=None,
+        progress=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn allocate<'py>(
         &mut self,
         py: Python<'py>,
         od: &Bound<'py, PyAny>,
         capacity_constrained: bool,
         directed: bool,
+        max_rounds: Option<usize>,
+        residual_tolerance: f64,
+        min_residual_flow: f64,
+        threads: Option<usize>,
+        progress: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let (od_flows, network_flows, unassigned_od) = self
+        if !(0.0..1.0).contains(&residual_tolerance) {
+            return Err(PyValueError::new_err(format!(
+                "residual_tolerance must be at least 0 and less than 1, got {residual_tolerance}"
+            )));
+        }
+        if !(min_residual_flow.is_finite() && min_residual_flow >= 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "min_residual_flow must be finite and at least 0, got {min_residual_flow}"
+            )));
+        }
+        if threads == Some(0) {
+            return Err(PyValueError::new_err("threads must be at least 1"));
+        }
+        let options = core::AllocationOptions {
+            max_rounds,
+            residual_tolerance,
+            min_residual_flow,
+            threads,
+        };
+
+        // The first error from the progress callback (or a pending signal),
+        // raised once the allocation has stopped.
+        let callback_error: Mutex<Option<PyErr>> = Mutex::new(None);
+        let on_round = |stats: &core::RoundStats| -> bool {
+            Python::attach(|py| {
+                let outcome = py.check_signals().and_then(|()| match &progress {
+                    Some(callback) => {
+                        let stats = round_stats_dict(py, stats)?;
+                        callback.call1(py, (stats,)).map(|_| ())
+                    }
+                    None => Ok(()),
+                });
+                match outcome {
+                    Ok(()) => true,
+                    Err(error) => {
+                        callback_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .get_or_insert(error);
+                        false
+                    }
+                }
+            })
+        };
+
+        let (od_flows, network_flows, unassigned_od, report) = self
             .inner
             .scoped(|network| {
                 let demands = arrow_ffi::prepare_demands_ffi(od, network)?;
-                let output = core::allocate(
-                    &network.edges,
-                    &demands.demands,
-                    capacity_constrained,
-                    directed,
-                );
-                arrow_ffi::allocation_to_ffi(py, &output, network)
+                let edges = &network.edges;
+                let output = py.detach(|| {
+                    core::allocate_with_options(
+                        edges,
+                        &demands.demands,
+                        capacity_constrained,
+                        directed,
+                        &options,
+                        Some(&on_round),
+                    )
+                });
+                let (od_flows, network_flows, unassigned_od) =
+                    arrow_ffi::allocation_to_ffi(py, &output, network)?;
+                Ok((od_flows, network_flows, unassigned_od, output.report))
             })
             .map_err(PyValueError::new_err)?;
+        if let Some(error) = callback_error
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
+            return Err(error);
+        }
 
         let result = PyDict::new(py);
         result.set_item("od_flows", od_flows)?;
         result.set_item("network_flows", network_flows)?;
         result.set_item("unassigned_od", unassigned_od)?;
+        result.set_item("report", report_dict(py, &report)?)?;
         Ok(result)
     }
 
@@ -174,6 +258,38 @@ impl PyPreparedDisruption {
     }
 }
 
+fn round_stats_dict<'py>(
+    py: Python<'py>,
+    stats: &core::RoundStats,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("round", stats.round)?;
+    dict.set_item("origins_searched", stats.origins_searched)?;
+    dict.set_item("pairs_pending", stats.pairs_pending)?;
+    dict.set_item("flow_pending", stats.flow_pending)?;
+    dict.set_item("flow_loaded", stats.flow_loaded)?;
+    dict.set_item("links_saturated", stats.links_saturated)?;
+    dict.set_item("seconds", stats.seconds)?;
+    Ok(dict)
+}
+
+fn report_dict<'py>(
+    py: Python<'py>,
+    report: &core::AllocationReport,
+) -> PyResult<Bound<'py, PyDict>> {
+    let rounds = report
+        .rounds
+        .iter()
+        .map(|stats| round_stats_dict(py, stats))
+        .collect::<PyResult<Vec<_>>>()?;
+    let dict = PyDict::new(py);
+    dict.set_item("rounds", rounds)?;
+    dict.set_item("flow_below_tolerance", report.flow_below_tolerance)?;
+    dict.set_item("flow_at_max_rounds", report.flow_at_max_rounds)?;
+    dict.set_item("stopped", report.stopped)?;
+    Ok(dict)
+}
+
 #[pyfunction]
 fn allocate_ffi<'py>(
     py: Python<'py>,
@@ -182,7 +298,17 @@ fn allocate_ffi<'py>(
     capacity_constrained: bool,
     directed: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    PyPreparedNetwork::new(network)?.allocate(py, od, capacity_constrained, directed)
+    PyPreparedNetwork::new(network)?.allocate(
+        py,
+        od,
+        capacity_constrained,
+        directed,
+        None,
+        0.0,
+        0.0,
+        None,
+        None,
+    )
 }
 
 #[pyfunction]

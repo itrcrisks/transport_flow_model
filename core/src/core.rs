@@ -1,6 +1,11 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
+
+use rayon::prelude::*;
+use rayon::ThreadPoolBuilder;
 
 pub const CAPACITY_EPSILON: f64 = 1.0e-9;
 
@@ -55,6 +60,7 @@ pub struct AllocationOutput {
     pub od_flows: Vec<OdFlow>,
     pub network_flows: Vec<EdgeFlow>,
     pub unassigned_od: Vec<Demand>,
+    pub report: AllocationReport,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -323,7 +329,9 @@ struct Route {
     origin: usize,
     destination: usize,
     flow: f64,
-    edge_path: Vec<usize>,
+    /// Shared with every other pair from the same origin to the same
+    /// destination in the same round.
+    edge_path: Arc<Vec<usize>>,
     cost: f64,
 }
 
@@ -397,13 +405,109 @@ pub fn skim(edges: &[Edge], pairs: &[(usize, usize)], directed: bool) -> Vec<Opt
     costs
 }
 
+/// Options for [`allocate_with_options`]. The defaults reproduce [`allocate`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AllocationOptions {
+    /// Capacity-constrained allocation stops after this many rounds, and the
+    /// demand still pending is reported as unassigned. `None` runs until no
+    /// further flow can be loaded.
+    pub max_rounds: Option<usize>,
+    /// A pair's unloaded remainder is not carried into the next round when it
+    /// is at most this share of the pair's demand. It is reported as
+    /// unassigned instead.
+    pub residual_tolerance: f64,
+    /// Likewise for a remainder of at most this absolute flow.
+    pub min_residual_flow: f64,
+    /// Threads for the shortest-path searches. `None` uses one per core.
+    /// Results do not depend on the number of threads.
+    pub threads: Option<usize>,
+}
+
+impl Default for AllocationOptions {
+    fn default() -> Self {
+        Self {
+            max_rounds: None,
+            residual_tolerance: 0.0,
+            min_residual_flow: 0.0,
+            threads: None,
+        }
+    }
+}
+
+/// What one round of capacity-constrained allocation did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoundStats {
+    /// Round number, from 1.
+    pub round: usize,
+    /// Origins searched from in this round.
+    pub origins_searched: usize,
+    /// OD pairs with demand still to load at the start of the round.
+    pub pairs_pending: usize,
+    /// Demand still to load at the start of the round.
+    pub flow_pending: f64,
+    /// Flow loaded onto the network in this round.
+    pub flow_loaded: f64,
+    /// Links whose residual capacity reached zero in this round.
+    pub links_saturated: usize,
+    /// Wall time of the round, in seconds.
+    pub seconds: f64,
+}
+
+/// A summary of an allocation, alongside its flows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AllocationReport {
+    /// One entry per round of capacity-constrained allocation; empty for
+    /// unconstrained allocation, which is a single pass.
+    pub rounds: Vec<RoundStats>,
+    /// Flow left unassigned because a pair's remainder fell within
+    /// `residual_tolerance` or `min_residual_flow`.
+    pub flow_below_tolerance: f64,
+    /// Flow left unassigned because `max_rounds` was reached, or because the
+    /// progress callback stopped the allocation.
+    pub flow_at_max_rounds: f64,
+    /// Whether the progress callback stopped the allocation.
+    pub stopped: bool,
+}
+
+/// Called after each round of capacity-constrained allocation. Returning
+/// `false` stops the allocation: the demand still pending is reported as
+/// unassigned and [`AllocationReport::stopped`] is set.
+pub type Progress<'a> = &'a (dyn Fn(&RoundStats) -> bool + Sync);
+
 pub fn allocate(
     edges: &[Edge],
     demands: &[Demand],
     capacity_constrained: bool,
     directed: bool,
 ) -> AllocationOutput {
-    allocate_with_filter(edges, demands, capacity_constrained, directed, None)
+    allocate_with_options(
+        edges,
+        demands,
+        capacity_constrained,
+        directed,
+        &AllocationOptions::default(),
+        None,
+    )
+}
+
+/// [`allocate`] with explicit options and an optional per-round callback.
+pub fn allocate_with_options(
+    edges: &[Edge],
+    demands: &[Demand],
+    capacity_constrained: bool,
+    directed: bool,
+    options: &AllocationOptions,
+    progress: Option<Progress<'_>>,
+) -> AllocationOutput {
+    allocate_with_filter(
+        edges,
+        demands,
+        capacity_constrained,
+        directed,
+        None,
+        options,
+        progress,
+    )
 }
 
 fn allocate_with_filter(
@@ -412,11 +516,26 @@ fn allocate_with_filter(
     capacity_constrained: bool,
     directed: bool,
     edge_allowed: Option<&[bool]>,
+    options: &AllocationOptions,
+    progress: Option<Progress<'_>>,
 ) -> AllocationOutput {
-    if capacity_constrained {
-        allocate_capacity_constrained(edges, demands, directed, edge_allowed)
-    } else {
-        allocate_unconstrained(edges, demands, directed, edge_allowed)
+    with_threads(options.threads, || {
+        if capacity_constrained {
+            allocate_capacity_constrained(edges, demands, directed, edge_allowed, options, progress)
+        } else {
+            allocate_unconstrained(edges, demands, directed, edge_allowed)
+        }
+    })
+}
+
+/// Run `body` on a pool of `threads` threads, or on rayon's global pool (one
+/// thread per core) when `threads` is `None`.
+fn with_threads<R: Send>(threads: Option<usize>, body: impl FnOnce() -> R + Send) -> R {
+    match threads.map(|n| ThreadPoolBuilder::new().num_threads(n.max(1)).build()) {
+        Some(Ok(pool)) => pool.install(body),
+        // A pool that cannot be built (resource limits) falls back to the
+        // global pool rather than failing the allocation.
+        _ => body(),
     }
 }
 
@@ -555,6 +674,8 @@ pub fn disrupt_with_preprocessed(
         capacity_constrained,
         directed,
         Some(&edge_allowed),
+        &AllocationOptions::default(),
+        None,
     );
     let network_flows =
         network_flows_from_edges_and_od_flows(&post_disruption_edges, &allocation.od_flows);
@@ -570,6 +691,48 @@ pub fn disrupt_with_preprocessed(
     }
 }
 
+/// Demands grouped by origin, in ascending origin order. Each entry carries
+/// whatever the caller attaches to a demand (`T`).
+fn group_by_origin<T>(items: Vec<T>, origin: impl Fn(&T) -> usize) -> Vec<(usize, Vec<T>)> {
+    let mut groups: BTreeMap<usize, Vec<T>> = BTreeMap::new();
+    for item in items {
+        groups.entry(origin(&item)).or_default().push(item);
+    }
+    groups.into_iter().collect()
+}
+
+/// A least-cost path (link indices, shared between pairs) and its cost, or
+/// `None` where the destination cannot be reached.
+type SharedPath = Option<(Arc<Vec<usize>>, f64)>;
+
+/// Least-cost paths from one origin to each of its demands' destinations,
+/// with one shortest-path tree for the origin. Returns, in input order, the
+/// path and cost for each demand, or `None` where the destination cannot be
+/// reached. Demands to the same destination share one path.
+fn paths_from_origin(
+    graph: &Graph<'_>,
+    origin: usize,
+    destinations: impl Iterator<Item = usize>,
+    residual_capacity: Option<&[f64]>,
+) -> Vec<SharedPath> {
+    let Some(tree) = graph.single_source_shortest_path_tree(origin, residual_capacity) else {
+        return destinations.map(|_| None).collect();
+    };
+    let mut cache: HashMap<usize, SharedPath> = HashMap::new();
+    destinations
+        .map(|destination| {
+            cache
+                .entry(destination)
+                .or_insert_with(|| {
+                    graph
+                        .path_from_tree(&tree, destination)
+                        .map(|(path, cost)| (Arc::new(path), cost))
+                })
+                .clone()
+        })
+        .collect()
+}
+
 fn allocate_unconstrained(
     edges: &[Edge],
     demands: &[Demand],
@@ -577,135 +740,164 @@ fn allocate_unconstrained(
     edge_allowed: Option<&[bool]>,
 ) -> AllocationOutput {
     let graph = Graph::new_with_filter(edges, directed, edge_allowed);
-    let mut od_flows = Vec::new();
-    let mut unassigned_od = Vec::new();
+    let groups = group_by_origin(demands.iter().collect(), |demand| demand.origin);
 
-    let mut demands_by_origin = vec![Vec::new(); demand_origin_count(demands)];
-    for demand in demands {
-        demands_by_origin[demand.origin].push(demand);
-    }
-
-    // Process each origin with single-source shortest paths
-    for (origin, origin_demands) in demands_by_origin.into_iter().enumerate() {
-        if origin_demands.is_empty() {
-            continue;
-        }
-        let Some(path_tree) = graph.single_source_shortest_path_tree(origin, None) else {
-            unassigned_od.extend(origin_demands.into_iter().cloned());
-            continue;
-        };
-        let mut path_cache = vec![None; path_tree.best_cost.len()];
-
-        for demand in origin_demands {
-            if demand.destination < path_cache.len() && path_cache[demand.destination].is_none() {
-                path_cache[demand.destination] =
-                    Some(graph.path_from_tree(&path_tree, demand.destination));
-            }
-
-            match path_cache
-                .get(demand.destination)
-                .and_then(Option::as_ref)
-                .and_then(Option::as_ref)
-            {
-                Some((edge_path, cost)) => {
-                    od_flows.push(OdFlow {
+    // One search per origin, in parallel; collecting keeps origin order, so
+    // the output does not depend on the number of threads.
+    let per_origin = groups
+        .par_iter()
+        .map(|(origin, origin_demands)| {
+            let paths = paths_from_origin(
+                &graph,
+                *origin,
+                origin_demands.iter().map(|demand| demand.destination),
+                None,
+            );
+            let mut od_flows = Vec::new();
+            let mut unassigned = Vec::new();
+            for (demand, path) in origin_demands.iter().zip(paths) {
+                match path {
+                    Some((edge_path, cost)) => od_flows.push(OdFlow {
                         origin: demand.origin,
                         destination: demand.destination,
                         flow: demand.flow,
-                        edge_path: graph.edge_path_ids(edge_path),
-                        cost: *cost,
-                    });
+                        edge_path: graph.edge_path_ids(&edge_path),
+                        cost,
+                    }),
+                    None => unassigned.push((*demand).clone()),
                 }
-                None => unassigned_od.push(demand.clone()),
             }
-        }
+            (od_flows, unassigned)
+        })
+        .collect::<Vec<_>>();
+
+    let mut od_flows = Vec::new();
+    let mut unassigned_od = Vec::new();
+    for (flows, unassigned) in per_origin {
+        od_flows.extend(flows);
+        unassigned_od.extend(unassigned);
     }
 
     AllocationOutput {
         network_flows: network_flows_from_edges_and_od_flows(edges, &od_flows),
         od_flows,
         unassigned_od,
+        report: AllocationReport::default(),
     }
 }
 
+/// Demand still to load in capacity-constrained allocation.
+#[derive(Clone, Debug)]
+struct Pending {
+    demand: Demand,
+    /// The pair's demand before any of it was loaded, for the relative
+    /// tolerance.
+    original: f64,
+}
+
+/// Rounds of shortest-path loading against residual capacity.
+///
+/// Each round routes every pending pair on its least-cost path among links
+/// with capacity left, then loads it, scaled down where the requests on a
+/// link exceed its residual capacity (each pair by the tightest ratio on its
+/// path). What could not be loaded is pending in the next round. The most
+/// over-requested link fills exactly, so each round saturates at least one
+/// link.
 fn allocate_capacity_constrained(
     edges: &[Edge],
     demands: &[Demand],
     directed: bool,
     edge_allowed: Option<&[bool]>,
+    options: &AllocationOptions,
+    progress: Option<Progress<'_>>,
 ) -> AllocationOutput {
     let graph = Graph::new_with_filter(edges, directed, edge_allowed);
     let mut residual_capacity = initial_residual_capacity(edges);
-    let mut pending = demands.to_vec();
+    let mut pending = demands
+        .iter()
+        .map(|demand| Pending {
+            demand: demand.clone(),
+            original: demand.flow,
+        })
+        .collect::<Vec<_>>();
+    let carry_threshold = |original: f64| {
+        CAPACITY_EPSILON
+            .max(options.min_residual_flow)
+            .max(options.residual_tolerance * original)
+    };
+
+    // One row per pair and path: a pair loaded on the same path in several
+    // rounds accumulates into one row.
     let mut allocated_rows: Vec<Route> = Vec::new();
+    let mut rows_by_pair: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     let mut unassigned_rows = Vec::new();
+    let mut report = AllocationReport::default();
 
     while !pending.is_empty() {
-        // Group pending demands by origin
-        let mut demands_by_origin = vec![Vec::new(); demand_origin_count(&pending)];
-        for demand in &pending {
-            demands_by_origin[demand.origin].push(demand.clone());
-        }
-
-        let mut route_rows = Vec::new();
-        let mut next_pending = Vec::new();
-
-        // Process each origin with single-source shortest paths
-        for (origin, origin_demands) in demands_by_origin.into_iter().enumerate() {
-            if origin_demands.is_empty() {
-                continue;
+        if options
+            .max_rounds
+            .is_some_and(|max_rounds| report.rounds.len() >= max_rounds)
+        {
+            for item in pending {
+                report.flow_at_max_rounds += item.demand.flow;
+                unassigned_rows.push(item.demand);
             }
-            let Some(path_tree) =
-                graph.single_source_shortest_path_tree(origin, Some(&residual_capacity))
-            else {
-                unassigned_rows.extend(origin_demands);
-                continue;
-            };
-            let mut path_cache = vec![None; path_tree.best_cost.len()];
+            break;
+        }
+        let started = Instant::now();
+        let mut stats = RoundStats {
+            round: report.rounds.len() + 1,
+            pairs_pending: pending.len(),
+            flow_pending: pending.iter().map(|item| item.demand.flow).sum(),
+            ..RoundStats::default()
+        };
 
-            for demand in origin_demands {
-                if demand.destination < path_cache.len() && path_cache[demand.destination].is_none()
-                {
-                    path_cache[demand.destination] =
-                        Some(graph.path_from_tree(&path_tree, demand.destination));
-                }
+        let groups = group_by_origin(pending, |item| item.demand.origin);
+        stats.origins_searched = groups.len();
+        let capacity = &residual_capacity;
+        let per_origin = groups
+            .into_par_iter()
+            .map(|(origin, items)| {
+                let paths = paths_from_origin(
+                    &graph,
+                    origin,
+                    items.iter().map(|item| item.demand.destination),
+                    Some(capacity),
+                );
+                items.into_iter().zip(paths).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
 
-                match path_cache
-                    .get(demand.destination)
-                    .and_then(Option::as_ref)
-                    .and_then(Option::as_ref)
-                {
-                    Some((edge_path, cost)) => {
-                        route_rows.push(Route {
-                            origin: demand.origin,
-                            destination: demand.destination,
-                            flow: demand.flow,
-                            edge_path: edge_path.clone(),
-                            cost: *cost,
-                        });
-                    }
-                    None => unassigned_rows.push(demand),
-                }
+        let mut routed = Vec::new();
+        for (item, path) in per_origin.into_iter().flatten() {
+            match path {
+                Some((edge_path, cost)) => routed.push((item, edge_path, cost)),
+                None => unassigned_rows.push(item.demand),
             }
         }
-
-        if route_rows.is_empty() {
+        if routed.is_empty() {
+            // Nothing pending can reach its destination any more.
+            stats.seconds = started.elapsed().as_secs_f64();
+            if let Some(progress) = progress {
+                report.stopped = !progress(&stats);
+            }
+            report.rounds.push(stats);
             break;
         }
 
         let mut requested_by_edge = vec![0.0; edges.len()];
-        for route in &route_rows {
-            for edge_index in &route.edge_path {
-                requested_by_edge[*edge_index] += route.flow;
+        for (item, edge_path, _) in &routed {
+            for edge_index in edge_path.iter() {
+                requested_by_edge[*edge_index] += item.demand.flow;
             }
         }
 
-        let mut assigned_this_round = 0.0;
-        let mut round_allocations = Vec::new();
-        for route in route_rows {
-            let requested_flow = route.flow;
+        let mut loaded_by_edge = vec![0.0; edges.len()];
+        let mut next_pending = Vec::new();
+        for (item, edge_path, cost) in routed {
+            let requested_flow = item.demand.flow;
             let mut assigned_flow = requested_flow;
-            for edge_index in &route.edge_path {
+            for edge_index in edge_path.iter() {
                 let requested_on_edge = requested_by_edge[*edge_index];
                 let available = residual_capacity[*edge_index];
                 if requested_on_edge > available + CAPACITY_EPSILON {
@@ -714,38 +906,86 @@ fn allocate_capacity_constrained(
                 }
             }
 
-            if assigned_flow > CAPACITY_EPSILON {
-                let mut assigned_route = route.clone();
-                assigned_route.flow = assigned_flow;
-                allocated_rows.push(assigned_route.clone());
-                round_allocations.push(assigned_route);
-                assigned_this_round += assigned_flow;
+            // Load the pair's share onto its links however small it is: the
+            // shares on the most over-requested link sum to exactly its
+            // residual capacity, so that link fills and drops out of the next
+            // round's search. Leaving out tiny shares would leave it with a
+            // sliver of capacity that keeps attracting the same pairs, round
+            // after round, without ever filling.
+            for edge_index in edge_path.iter() {
+                loaded_by_edge[*edge_index] += assigned_flow;
+            }
+            stats.flow_loaded += assigned_flow;
+            // Recorded however small, so the paths account for every unit of
+            // capacity used.
+            if assigned_flow > 0.0 {
+                let pair = (item.demand.origin, item.demand.destination);
+                let rows = rows_by_pair.entry(pair).or_default();
+                match rows
+                    .iter()
+                    .find(|row| allocated_rows[**row].edge_path == edge_path)
+                {
+                    Some(row) => allocated_rows[*row].flow += assigned_flow,
+                    None => {
+                        rows.push(allocated_rows.len());
+                        allocated_rows.push(Route {
+                            origin: item.demand.origin,
+                            destination: item.demand.destination,
+                            flow: assigned_flow,
+                            edge_path: Arc::clone(&edge_path),
+                            cost,
+                        });
+                    }
+                }
             }
 
             let residual_flow = requested_flow - assigned_flow;
-            if residual_flow > CAPACITY_EPSILON {
-                next_pending.push(Demand {
-                    origin: route.origin,
-                    destination: route.destination,
+            if residual_flow > carry_threshold(item.original) {
+                next_pending.push(Pending {
+                    demand: Demand {
+                        flow: residual_flow,
+                        ..item.demand
+                    },
+                    original: item.original,
+                });
+            } else if residual_flow > CAPACITY_EPSILON {
+                report.flow_below_tolerance += residual_flow;
+                unassigned_rows.push(Demand {
                     flow: residual_flow,
+                    ..item.demand
                 });
             }
         }
 
-        for route in &round_allocations {
-            for edge_index in &route.edge_path {
-                residual_capacity[*edge_index] -= route.flow;
-                if residual_capacity[*edge_index] < CAPACITY_EPSILON {
-                    residual_capacity[*edge_index] = 0.0;
-                }
+        for (edge_index, loaded) in loaded_by_edge.iter().enumerate() {
+            if *loaded == 0.0 {
+                continue;
+            }
+            let residual = &mut residual_capacity[edge_index];
+            *residual -= loaded;
+            if *residual < CAPACITY_EPSILON {
+                *residual = 0.0;
+                stats.links_saturated += 1;
             }
         }
 
-        if assigned_this_round <= CAPACITY_EPSILON {
-            unassigned_rows.extend(next_pending);
+        stats.seconds = started.elapsed().as_secs_f64();
+        let carry_on = progress.is_none_or(|progress| progress(&stats));
+        let loaded_this_round = stats.flow_loaded;
+        report.rounds.push(stats);
+        if !carry_on {
+            report.stopped = true;
+            for item in next_pending {
+                report.flow_at_max_rounds += item.demand.flow;
+                unassigned_rows.push(item.demand);
+            }
             break;
         }
 
+        if loaded_this_round <= CAPACITY_EPSILON {
+            unassigned_rows.extend(next_pending.into_iter().map(|item| item.demand));
+            break;
+        }
         pending = next_pending;
     }
 
@@ -758,6 +998,7 @@ fn allocate_capacity_constrained(
         network_flows: network_flows_from_edges_and_od_flows(edges, &od_flows),
         od_flows,
         unassigned_od: aggregate_demands(&unassigned_rows),
+        report,
     }
 }
 
@@ -766,14 +1007,6 @@ fn initial_residual_capacity(edges: &[Edge]) -> Vec<f64> {
         .iter()
         .map(|edge| (edge.capacity.unwrap_or(f64::INFINITY) - edge.flow).max(0.0))
         .collect()
-}
-
-fn demand_origin_count(demands: &[Demand]) -> usize {
-    demands
-        .iter()
-        .map(|demand| demand.origin)
-        .max()
-        .map_or(0, |origin| origin + 1)
 }
 
 fn network_flows_from_edges_and_od_flows(edges: &[Edge], od_flows: &[OdFlow]) -> Vec<EdgeFlow> {

@@ -13,6 +13,17 @@ the versioning policy in the documentation).
 
 ### Added
 
+- Capacity-constrained allocation options, in `core.allocate`,
+  `PreparedNetwork.allocate` and `assign(..., "sequential")`: `max_rounds`,
+  `residual_tolerance` (relative) and `min_residual_flow` (absolute) bound
+  the loading rounds, `threads` sets the threads for the shortest-path
+  searches (default one per core), and `progress` is called with each
+  round's statistics. Ctrl-C, or an exception raised by `progress`, stops
+  the run after the current round. `core.allocate` returns a `report` dict;
+  `AssignmentResult` gains `rounds` (one row per round) and `report` (the
+  flow left unassigned by the tolerances or by `max_rounds`). Without a
+  `progress` callback, `"sequential"` logs each round at INFO level.
+
 - Radiation model: `alpha`, the scale parameter of the extended radiation
   model (Yang et al. 2014), in `radiation_probabilities`, `radiation_flows`
   and as `alphas` in `calibrate_radiation`. `None` keeps the original model.
@@ -51,6 +62,17 @@ the versioning policy in the documentation).
   `radiation_flows`.
 
 ### Changed
+
+- Allocation runs its shortest-path searches in parallel and without the
+  GIL. Results do not depend on the number of threads.
+- Capacity-constrained allocation returns one path row per OD pair and path:
+  a pair loaded on the same path in several rounds is one row, not one per
+  round. Disruption losses, which add up path costs per pair, change where a
+  pair used to have repeated rows (the getting-started tutorial's loss goes
+  from 21 to 13).
+- String link ids in `edge_path` are written as `large_string` when a
+  `string` column would pass 2 GiB, instead of overflowing; more than
+  `2**31 - 1` link ids in all paths is a `ValueError`.
 
 - Radiation model: `radiation_probabilities(..., include_self=True,
   normalisation="finite")` now raises `ValueError`, because the finite-size
@@ -229,8 +251,6 @@ the versioning policy in the documentation).
   `transport_flow_model.core` is the only module importing the `_core`
   extension.
 
-### Changed
-
 - **The documentation is restructured along Diátaxis lines**, into
   `tutorials/`, `how-to/`, `reference/` and `explanation/`. Every page has
   moved, so **published URLs under the old paths break** — the docs site has
@@ -298,3 +318,12 @@ the versioning policy in the documentation).
   all-or-nothing first iteration were cast to `int64` while later averaged
   iterations stayed `float64`, making the output dtype depend on the
   iteration count and on the input data.
+
+### Fixed
+
+- Capacity-constrained allocation no longer stalls on a link with a sliver
+  of capacity left. Pairs whose share of such a link was below the loading
+  threshold were not loaded, so the link never filled and the same pairs
+  were routed through it round after round, while the flow loaded per round
+  shrank. When no flow at all was loaded, all pending demand was reported
+  unassigned even where another path was free.

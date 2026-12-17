@@ -124,7 +124,7 @@ OD pair.
 ... )
 >>> summary = results.summary().to_pandas().round(0).to_dict("records")
 >>> summary
-[{'scenario_id': 'lose_10_16', 'rerouted_flow': 4916.0, 'isolated_flow': 23284.0, 'rerouting_loss': 21.0, 'repriced_flow': 0.0}]
+[{'scenario_id': 'lose_10_16', 'rerouted_flow': 4916.0, 'isolated_flow': 23284.0, 'rerouting_loss': 13.0, 'repriced_flow': 0.0}]
 
 Of the 28,200 trips that used that link, about 4,900 found another route —
 and 23,284 could not. They are *isolated*: with rerouting capacity-limited

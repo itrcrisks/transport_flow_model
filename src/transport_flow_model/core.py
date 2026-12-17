@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -82,14 +83,26 @@ class PreparedNetwork:
         *,
         capacity_constrained: bool = False,
         directed: bool = True,
-    ) -> dict[str, pa.Table]:
+        max_rounds: int | None = None,
+        residual_tolerance: float = 0.0,
+        min_residual_flow: float = 0.0,
+        threads: int | None = None,
+        progress: Callable[[dict[str, Any]], object] | None = None,
+    ) -> dict[str, Any]:
         """Allocate OD demand; see :func:`allocate`."""
         result = self._inner.allocate(
             _to_table(od),
             capacity_constrained,
             directed,
+            max_rounds,
+            residual_tolerance,
+            min_residual_flow,
+            threads,
+            progress,
         )
-        return {name: _from_ffi_stream(payload) for name, payload in result.items()}
+        report = result.pop("report")
+        tables = {name: _from_ffi_stream(payload) for name, payload in result.items()}
+        return {**tables, "report": report}
 
     def skim(
         self,
@@ -172,12 +185,48 @@ def allocate(
     *,
     capacity_constrained: bool = False,
     directed: bool = True,
-) -> dict[str, pa.Table]:
-    """Allocate OD demand"""
+    max_rounds: int | None = None,
+    residual_tolerance: float = 0.0,
+    min_residual_flow: float = 0.0,
+    threads: int | None = None,
+    progress: Callable[[dict[str, Any]], object] | None = None,
+) -> dict[str, Any]:
+    """Allocate OD demand to least-cost paths.
+
+    Returns ``od_flows`` (one row per OD pair and path), ``network_flows``
+    and ``unassigned_od`` tables, and a ``report`` dict.
+
+    With ``capacity_constrained``, allocation runs in rounds: each round
+    routes the pending demand on least-cost paths among links with capacity
+    left, loads what fits and carries the rest to the next round. The
+    options bound that loop:
+
+    - ``max_rounds``: stop after this many rounds; pending demand is
+      unassigned.
+    - ``residual_tolerance``: a pair's unloaded remainder of at most this
+      share of its demand is unassigned rather than carried on.
+    - ``min_residual_flow``: likewise for a remainder of at most this flow.
+
+    ``threads`` sets the threads for the shortest-path searches (default:
+    one per core); results do not depend on it. ``progress`` is called with
+    a dict of round statistics after each round (``round``,
+    ``origins_searched``, ``pairs_pending``, ``flow_pending``,
+    ``flow_loaded``, ``links_saturated``, ``seconds``). An exception it
+    raises, or Ctrl-C, stops the allocation after the round and is raised.
+
+    ``report`` holds ``rounds`` (the list of those dicts), and the flow
+    unassigned because of the tolerances (``flow_below_tolerance``) or
+    because the rounds ran out (``flow_at_max_rounds``).
+    """
     return prepare(network).allocate(
         od,
         capacity_constrained=capacity_constrained,
         directed=directed,
+        max_rounds=max_rounds,
+        residual_tolerance=residual_tolerance,
+        min_residual_flow=min_residual_flow,
+        threads=threads,
+        progress=progress,
     )
 
 

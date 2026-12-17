@@ -132,3 +132,43 @@ include both the existing load and the newly assigned demand.
 ... )
 >>> loaded.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
 {'AB': 10}
+
+Large runs: rounds, tolerances and threads
+------------------------------------------
+
+Capacity-constrained loading runs in rounds. Each round routes the demand
+still pending on least-cost paths among links with capacity left, loads what
+fits (scaling each pair down by the tightest link on its path), and carries
+the rest to the next round. At least one link fills in every round, so the
+number of rounds grows with the number of links that fill up. A network with
+many capacity-limited links, such as bus and rail links in a multimodal
+network, can take hundreds of rounds.
+
+``result.rounds`` has one row per round: the pairs and flow pending at its
+start, the origins searched, the flow loaded, the links that filled and the
+time taken. Each round is also logged at INFO level by the
+``transport_flow_model.assignment`` logger, or passed as a dict to a
+``progress`` callback if you give one. Ctrl-C, or an exception raised by the
+callback, stops the run after the current round.
+
+>>> loaded.rounds.select(["round", "pairs_pending", "flow_loaded"]).to_pylist()
+[{'round': 1, 'pairs_pending': 1, 'flow_loaded': 2.0}]
+
+Three options bound the rounds. Demand they leave out is reported in
+``result.unassigned`` and totalled in ``result.report``:
+
+- ``max_rounds`` stops after that many rounds
+  (``report["flow_at_max_rounds"]``).
+- ``residual_tolerance`` stops carrying a pair's remainder once it is at
+  most that share of the pair's demand, and ``min_residual_flow`` once it is
+  at most that flow (``report["flow_below_tolerance"]``). Thin demand, as
+  from a gravity or radiation model on fine zones, otherwise keeps tiny
+  remainders in play for many rounds.
+
+The shortest-path searches in a round run in parallel, one thread per core
+by default; ``threads`` sets the number. Results do not depend on it.
+
+``result.paths`` has one row per OD pair and path: a pair loaded on the same
+path in several rounds has one row. Paths with string link ids are written
+as ``large_string`` when they would pass the 2 GiB a ``string`` column can
+hold.

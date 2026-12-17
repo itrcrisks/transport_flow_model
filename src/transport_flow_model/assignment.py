@@ -38,6 +38,7 @@ Implemented methods
 
 from __future__ import annotations
 
+import logging
 import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping
@@ -53,6 +54,8 @@ from transport_flow_model.convergence import ConvergenceWarning
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
+
+logger = logging.getLogger(__name__)
 
 #: Columns of the per-path table (``AssignmentResult.paths``).
 PATH_COLUMNS = ("origin_id", "destination_id", "flow", "edge_path", "cost")
@@ -190,8 +193,16 @@ class AssignmentResult:
       ``value``) that could not be assigned (disconnected or out of
       capacity).
     - ``paths``: per-path detail (``origin_id``, ``destination_id``,
-      ``flow``, ``edge_path``, ``cost``); only populated when
-      ``assign(..., include_paths=True)``.
+      ``flow``, ``edge_path``, ``cost``), one row per OD pair and path;
+      only populated when ``assign(..., include_paths=True)``.
+    - ``rounds``: for capacity-constrained ``"sequential"`` assignment, one
+      row per loading round (``round``, ``origins_searched``,
+      ``pairs_pending``, ``flow_pending``, ``flow_loaded``,
+      ``links_saturated``, ``seconds``); ``None`` for other methods.
+
+    ``report`` holds method-specific totals; for ``"sequential"``, the flow
+    left unassigned by its tolerances (``flow_below_tolerance``) and by
+    running out of rounds (``flow_at_max_rounds``), and ``stopped``.
     """
 
     link_flows: pa.Table
@@ -200,6 +211,8 @@ class AssignmentResult:
     provenance: Provenance
     paths: pa.Table | None = None
     gap_history: tuple[float, ...] = ()
+    rounds: pa.Table | None = None
+    report: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_tables(
@@ -268,7 +281,9 @@ def assign(
     **options
         Method-specific options, declared by the backend:
 
-        - ``"sequential"``: ``capacity_constrained``, ``directed``.
+        - ``"sequential"``: ``capacity_constrained``, ``directed``,
+          ``max_rounds``, ``residual_tolerance``, ``min_residual_flow``,
+          ``threads``, ``progress``.
         - ``"msa"``: ``max_iterations``, ``target_gap``, ``time_limit_s``,
           ``cost_function``, ``distance_cost``, ``directed``.
 
@@ -291,6 +306,8 @@ def assign(
         unassigned=output["unassigned"],
         paths=output.get("paths"),
         gap_history=tuple(output.get("gap_history", ())),
+        rounds=output.get("rounds"),
+        report=output.get("report", {}),
         provenance=_provenance(
             method,
             options,
@@ -310,13 +327,22 @@ def _assign_sequential(
     include_paths: bool = False,
     capacity_constrained: bool = False,
     directed: bool = True,
+    max_rounds: int | None = None,
+    residual_tolerance: float = 0.0,
+    min_residual_flow: float = 0.0,
+    threads: int | None = None,
+    progress: Callable[[dict[str, Any]], object] | None = None,
 ) -> dict:
     """All-or-nothing sequential loading, optionally capacity-constrained.
 
-    Each OD pair in turn is assigned to its least-cost path; with
-    ``capacity_constrained=True``, flows are limited by residual link
-    capacity and split across successively costlier paths (order-dependent
-    heuristic).
+    Each OD pair is assigned to its least-cost path. With
+    ``capacity_constrained=True``, loading runs in rounds against residual
+    link capacity, so a pair's flow can split across successively costlier
+    paths (an order-dependent heuristic); ``max_rounds``,
+    ``residual_tolerance`` and ``min_residual_flow`` bound the rounds, and
+    ``threads`` and ``progress`` are as for
+    :func:`transport_flow_model.core.allocate`. Without a ``progress``
+    callback, each round is logged at INFO level.
     """
     od = demand.to_table()
     core_demand = od.select(["origin_id", "destination_id", "value"]).rename_columns(
@@ -327,7 +353,13 @@ def _assign_sequential(
         core_demand,
         capacity_constrained=capacity_constrained,
         directed=directed,
+        max_rounds=max_rounds,
+        residual_tolerance=residual_tolerance,
+        min_residual_flow=min_residual_flow,
+        threads=threads,
+        progress=progress or _log_round,
     )
+    report = result["report"]
     paths = coerce_integral(result["od_flows"].select(list(PATH_COLUMNS)))
     unassigned = coerce_integral(
         result["unassigned_od"].select(["origin_id", "destination_id", "flow"])
@@ -339,7 +371,49 @@ def _assign_sequential(
         "paths": paths if include_paths else None,
         "iterations": 1,
         "relative_gap": None,
+        "rounds": _rounds_table(report["rounds"]),
+        "report": {key: value for key, value in report.items() if key != "rounds"},
     }
+
+
+#: Columns of :attr:`AssignmentResult.rounds`.
+ROUND_COLUMNS = (
+    "round",
+    "origins_searched",
+    "pairs_pending",
+    "flow_pending",
+    "flow_loaded",
+    "links_saturated",
+    "seconds",
+)
+
+
+def _rounds_table(rounds: list[dict[str, Any]]) -> pa.Table:
+    return pa.table(
+        {
+            column: pa.array(
+                [stats[column] for stats in rounds],
+                type=pa.float64()
+                if column in ("flow_pending", "flow_loaded", "seconds")
+                else pa.int64(),
+            )
+            for column in ROUND_COLUMNS
+        }
+    )
+
+
+def _log_round(stats: dict[str, Any]) -> None:
+    logger.info(
+        "round %d: %d pairs (%.6g flow) pending from %d origins; "
+        "loaded %.6g; %d links saturated; %.2f s",
+        stats["round"],
+        stats["pairs_pending"],
+        stats["flow_pending"],
+        stats["origins_searched"],
+        stats["flow_loaded"],
+        stats["links_saturated"],
+        stats["seconds"],
+    )
 
 
 @register_method("congestion")
