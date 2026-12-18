@@ -37,8 +37,8 @@ from transport_flow_model import core
 from transport_flow_model.assignment import (
     PATH_COLUMNS,
     AssignmentResult,
-    assign,
     as_float64,
+    assign,
     link_flows_table,
 )
 from transport_flow_model.demand import Demand
