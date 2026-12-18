@@ -25,7 +25,7 @@ from .disruption import (
 )
 from .model import compute_losses
 from .network import Network
-from .paths import paths_to_ids, paths_to_index, sum_link_attributes
+from .paths import LinkPathIndex, paths_to_ids, paths_to_index, sum_link_attributes
 from .radiation import RadiationModel, radiation_flows, radiation_probabilities
 
 try:
@@ -43,6 +43,7 @@ __all__ = [
     "Demand",
     "DisruptionResults",
     "LinkDelta",
+    "LinkPathIndex",
     "Network",
     "Provenance",
     "RadiationModel",

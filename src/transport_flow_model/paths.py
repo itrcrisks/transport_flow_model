@@ -161,3 +161,69 @@ def sum_link_attributes(
         else:
             paths = paths.append_column(name, column)
     return paths
+
+
+class LinkPathIndex:
+    """Which rows of a path table use each link.
+
+    Built once from a path table (link ids or positions) and the link table;
+    each lookup then costs time in proportion to the rows it returns, not to
+    the size of the path table. Useful for finding the baseline paths a
+    failure affects, as :func:`~transport_flow_model.disrupt` does inside.
+
+    >>> import pyarrow as pa
+    >>> links = pa.table({"edge_id": ["AB", "BC", "CD"]})
+    >>> paths = pa.table({"edge_path": [["AB", "BC"], ["BC", "CD"], ["CD"]]})
+    >>> index = LinkPathIndex(paths, links)
+    >>> index.rows(["BC"]).tolist()
+    [0, 1]
+    >>> index.rows(["AB", "CD"]).tolist()
+    [0, 1, 2]
+    """
+
+    def __init__(self, paths: pa.Table, links: pa.Table):
+        self._edge_ids = links["edge_id"].combine_chunks()
+        column = path_column(paths)
+        edge_paths = paths[column].combine_chunks()
+        flat = pc.list_flatten(edge_paths)
+        if column == INDEX_PATH:
+            positions = np.asarray(flat, dtype=np.int64)
+        else:
+            found = pc.index_in(flat, value_set=self._edge_ids)
+            if found.null_count:
+                raise ValueError("a path uses a link that is not in the link table")
+            positions = np.asarray(found, dtype=np.int64)
+        parents = np.asarray(pc.list_parent_indices(edge_paths), dtype=np.int64)
+        order = np.argsort(positions, kind="stable")
+        self._rows = parents[order]
+        counts = np.bincount(positions, minlength=links.num_rows)
+        self._starts = np.concatenate([[0], np.cumsum(counts)])
+
+    def rows(self, link_ids: Sequence[Any]) -> np.ndarray:
+        """Sorted, distinct path rows that use any of ``link_ids``; ids not
+        in the link table are ignored."""
+        if len(link_ids) == 0:
+            return np.zeros(0, dtype=np.int64)
+        positions = pc.index_in(
+            pa.array(list(link_ids), type=self._edge_ids.type), value_set=self._edge_ids
+        )
+        found = [p for p in positions.to_pylist() if p is not None]
+        if not found:
+            return np.zeros(0, dtype=np.int64)
+        parts = [self._rows[self._starts[p] : self._starts[p + 1]] for p in found]
+        return np.unique(np.concatenate(parts))
+
+    def rows_by_link(self, link_ids: Sequence[Any]) -> dict[Any, np.ndarray]:
+        """For each of ``link_ids``, the path rows that use it (empty for an
+        id not in the link table)."""
+        positions = pc.index_in(
+            pa.array(list(link_ids), type=self._edge_ids.type), value_set=self._edge_ids
+        ).to_pylist()
+        return {
+            link: (
+                np.unique(self._rows[self._starts[p] : self._starts[p + 1]])
+                if p is not None
+                else np.zeros(0, dtype=np.int64)
+            )
+            for link, p in zip(link_ids, positions)
+        }

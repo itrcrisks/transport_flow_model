@@ -50,6 +50,13 @@ Disruption
    :members:
    :undoc-members:
 
+Paths
+-----
+
+.. automodule:: transport_flow_model.paths
+   :members:
+   :undoc-members:
+
 Configuration
 -------------
 

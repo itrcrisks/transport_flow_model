@@ -13,6 +13,10 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `LinkPathIndex(paths, links)`: which rows of a path table use each link,
+  built once, with `rows(link_ids)` and `rows_by_link(link_ids)` lookups that
+  cost time in proportion to the rows returned.
+
 - Paths as link positions: `assign(..., "sequential", path_ids="index")`
   writes `edge_index_path` (`list<int32>` of positions in network link
   order) instead of `edge_path` (link ids), about a quarter the size and
