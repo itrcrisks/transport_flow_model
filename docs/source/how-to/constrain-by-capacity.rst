@@ -102,9 +102,13 @@ traffic settle" — that is :doc:`../explanation/equilibrium`.
 Existing link loads
 -------------------
 
-If the network already carries a ``flow`` column, capacity-constrained
-assignment treats that flow as occupied capacity. Returned link totals
-include both the existing load and the newly assigned demand.
+Flow already on the network before an assignment, such as trips of another
+kind assigned first, counts as capacity taken: capacity-constrained
+assignment only loads what fits in the rest. Give it as a
+``background_flow`` link column (a ``flow`` column works the same way), or
+pass the earlier result as ``assign(..., background=earlier)``. The link
+flows then come back in three columns: ``background_flow``,
+``assigned_flow`` (this assignment's) and ``flow``, their sum.
 
 >>> loaded_network = Network.from_dataframe(
 ...     pd.DataFrame(
@@ -132,6 +136,8 @@ include both the existing load and the newly assigned demand.
 ... )
 >>> loaded.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
 {'AB': 10.0}
+>>> loaded.link_flows.select(["background_flow", "assigned_flow", "flow"]).to_pylist()
+[{'background_flow': 8.0, 'assigned_flow': 2.0, 'flow': 10.0}]
 
 Large runs: rounds, tolerances and threads
 ------------------------------------------

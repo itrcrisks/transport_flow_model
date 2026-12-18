@@ -258,6 +258,7 @@ def assign(
     *,
     include_paths: bool = False,
     path_attributes: Sequence[str] = (),
+    background: AssignmentResult | None = None,
     seed: int | None = None,
     **options: Any,
 ) -> AssignmentResult:
@@ -281,6 +282,11 @@ def assign(
         along each path, as extra ``paths`` columns of the same name; see
         :func:`~transport_flow_model.sum_link_attributes`. Needs
         ``include_paths``.
+    background : AssignmentResult, optional
+        A previous result whose link flows are already on the network (for
+        example trips of another kind assigned first). They take up
+        capacity, and are returned separately from the flow assigned now;
+        see "Loads already on the network" below. ``"sequential"`` only.
     seed : int, optional
         Random seed, recorded in provenance; deterministic methods ignore it.
     **options
@@ -294,6 +300,14 @@ def assign(
 
         An option the chosen method does not declare raises
         :class:`TypeError`.
+
+    Flow already on the links before this assignment, given as a
+    ``background_flow`` link column (or, as before, a ``flow`` column) or
+    as ``background``, counts as capacity taken: capacity-constrained
+    assignment only loads what fits in the rest. ``link_flows`` then holds
+    ``background_flow``, ``assigned_flow`` (this assignment's) and ``flow``
+    (their sum); without background flow it holds ``flow`` only. Only
+    ``"sequential"`` takes background flow.
     """
     try:
         backend = METHODS[method]
@@ -304,8 +318,23 @@ def assign(
         ) from None
     if path_attributes and not include_paths:
         raise ValueError("path_attributes needs include_paths=True")
+    background_flow = _background_flow(network, background)
+    run_network = network
+    if background_flow is not None:
+        if method != "sequential":
+            raise NotImplementedError(
+                f"background flow is only supported by the sequential method, not {method!r}"
+            )
+        table = network.to_table()
+        table = table.drop_columns(
+            [name for name in ("flow", "background_flow") if name in table.column_names]
+        )
+        # The core counts a link "flow" column as capacity already taken.
+        run_network = Network(table.append_column("flow", background_flow))
     start = time.perf_counter()
-    output = backend(network, demand, include_paths=include_paths, **options)
+    output = backend(run_network, demand, include_paths=include_paths, **options)
+    if background_flow is not None:
+        output["link_flows"] = _split_background(output["link_flows"], background_flow)
     if path_attributes and output.get("paths") is not None:
         output["paths"] = sum_link_attributes(
             output["paths"], network.to_table(), path_attributes
@@ -327,6 +356,44 @@ def assign(
             wall_time_s,
             seed,
         ),
+    )
+
+
+def _background_flow(
+    network: Network, background: AssignmentResult | None
+) -> pa.Array | None:
+    """Flow already on each link (``float64``, network link order), or None."""
+    table = network.to_table()
+    columns = [
+        name for name in ("background_flow", "flow") if name in table.column_names
+    ]
+    if len(columns) == 2:
+        raise ValueError(
+            "the network has both background_flow and flow columns; keep one"
+        )
+    if background is not None:
+        if columns:
+            raise ValueError(
+                f"the network already has a {columns[0]} column; pass background flow "
+                "either as a column or as background=, not both"
+            )
+        previous = background.link_flows
+        positions = pc.index_in(table["edge_id"], previous["edge_id"].combine_chunks())
+        flows = pc.take(pc.cast(previous["flow"], pa.float64()), positions)
+        return pc.fill_null(flows, 0.0).combine_chunks()
+    if not columns:
+        return None
+    return pc.fill_null(pc.cast(table[columns[0]], pa.float64()), 0.0).combine_chunks()
+
+
+def _split_background(link_flows: pa.Table, background_flow: pa.Array) -> pa.Table:
+    """Link flows with ``background_flow`` and ``assigned_flow`` columns
+    before ``flow``, their sum."""
+    total = pc.cast(link_flows["flow"], pa.float64())
+    index = link_flows.column_names.index("flow")
+    link_flows = link_flows.add_column(index, "background_flow", background_flow)
+    return link_flows.add_column(
+        index + 1, "assigned_flow", pc.subtract(total, background_flow)
     )
 
 

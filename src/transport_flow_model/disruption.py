@@ -921,10 +921,12 @@ def _float_concat(*columns: pa.Array | pa.ChunkedArray) -> pa.Array:
 
 
 def _links_with_base_flow(network: Network, base: AssignmentResult) -> pa.Table:
-    """Network link table with the baseline ``flow`` column attached."""
+    """Network link table with the baseline's total ``flow`` attached
+    (replacing any ``flow`` column of the network, which may hold only the
+    background flow; ``background_flow`` is dropped, being part of it)."""
     links = network.to_table()
-    if "flow" in links.column_names:
-        return links
+    if "background_flow" in links.column_names:
+        links = links.drop_columns(["background_flow"])
     return link_flows_table(links, base.link_flows.select(["edge_id", "flow"]))
 
 

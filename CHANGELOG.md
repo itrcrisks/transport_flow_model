@@ -13,6 +13,13 @@ the versioning policy in the documentation).
 
 ### Added
 
+- Loads already on the network, for `"sequential"` assignment: a
+  `background_flow` link column (a `flow` column, as before), or
+  `assign(..., background=earlier_result)`, counts as capacity taken, and
+  `link_flows` returns `background_flow`, `assigned_flow` and their sum
+  `flow`. `disrupt` and `sweep` take the baseline's total flow as the
+  network's flow, keeping background flow in place.
+
 - `LinkPathIndex(paths, links)`: which rows of a path table use each link,
   built once, with `rows(link_ids)` and `rows_by_link(link_ids)` lookups that
   cost time in proportion to the rows returned.
