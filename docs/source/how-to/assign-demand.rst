@@ -93,3 +93,26 @@ splitting the path lists:
 :func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
 take the same option for their rerouted and repriced paths, and
 :func:`~transport_flow_model.sum_link_attributes` works on any path table.
+
+Paths as link positions
+-----------------------
+
+On a large network the path lists are most of the output. With
+``path_ids="index"``, ``"sequential"`` writes them as ``edge_index_path``:
+lists of link positions in network link order (``int32``), about a quarter
+the size of string link ids. One row per link is then a cheap
+``pyarrow.compute.list_flatten``, and the ids are a ``take`` away:
+
+>>> import pyarrow.compute as pc
+>>> indexed = assign(network, demand, include_paths=True, path_ids="index")
+>>> indexed.paths["edge_index_path"].to_pylist()
+[[1, 2]]
+>>> links = network.to_table()
+>>> links["edge_id"].take(pc.list_flatten(indexed.paths["edge_index_path"])).to_pylist()
+['AC', 'CB']
+
+:func:`~transport_flow_model.paths_to_ids` and
+:func:`~transport_flow_model.paths_to_index` convert whole tables either way.
+:func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
+accept either form as the baseline and return rerouted and repriced paths in
+the same form.

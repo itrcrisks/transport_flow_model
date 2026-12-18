@@ -25,7 +25,7 @@ from .disruption import (
 )
 from .model import compute_losses
 from .network import Network
-from .paths import sum_link_attributes
+from .paths import paths_to_ids, paths_to_index, sum_link_attributes
 from .radiation import RadiationModel, radiation_flows, radiation_probabilities
 
 try:
@@ -65,6 +65,8 @@ __all__ = [
     "link_costs",
     "load_config",
     "od_fit",
+    "paths_to_ids",
+    "paths_to_index",
     "radiation_flows",
     "radiation_probabilities",
     "relative_gap",

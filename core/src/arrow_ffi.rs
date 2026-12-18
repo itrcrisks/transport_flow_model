@@ -336,7 +336,13 @@ pub struct PreparedNetwork {
     node_id_to_internal: HashMap<ExternalId, usize>,
     edge_kind: IdKind,
     node_kind: IdKind,
+    /// Write paths as `edge_index_path` (link positions) rather than as
+    /// `edge_path` (link ids).
+    pub index_paths: bool,
 }
+
+/// Column holding paths as lists of link positions in network link order.
+pub const INDEX_PATH_COLUMN: &str = "edge_index_path";
 
 pub struct PreparedDemands {
     pub demands: Vec<Demand>,
@@ -543,6 +549,7 @@ pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwor
         node_id_to_internal,
         edge_kind,
         node_kind,
+        index_paths: false,
     })
 }
 
@@ -696,8 +703,18 @@ fn prepare_od_paths_batches(
             "edge_from",
             destinations.kind(),
         )?;
-        let edge_paths = required_column(batch, "edge_path")?;
-        ensure_edge_path_kind(edge_paths.as_ref(), network.edge_kind)?;
+        // Paths are link ids (`edge_path`) or link positions
+        // (`edge_index_path`); outputs follow the form of the input.
+        let index_paths = batch.column_by_name(INDEX_PATH_COLUMN).cloned();
+        network.index_paths = index_paths.is_some();
+        let edge_paths = match &index_paths {
+            Some(paths) => paths.clone(),
+            None => {
+                let paths = required_column(batch, "edge_path")?;
+                ensure_edge_path_kind(paths.as_ref(), network.edge_kind)?;
+                paths.clone()
+            }
+        };
         let flow_column = NumericColumn::required(batch, "flow")?;
         let cost_column = NumericColumn::required(batch, "cost")?;
 
@@ -706,7 +723,11 @@ fn prepare_od_paths_batches(
             let destination = network.intern_node_id(destinations.value("destination_id", row)?);
             let flow = flow_column.value("flow", row)?;
             let cost = cost_column.value("cost", row)?;
-            let edge_path = external_edge_path_value(edge_paths.as_ref(), row, network)?;
+            let edge_path = if index_paths.is_some() {
+                index_path_value(edge_paths.as_ref(), row, n_links)?
+            } else {
+                external_edge_path_value(edge_paths.as_ref(), row, network)?
+            };
 
             for edge_id in &edge_path {
                 current_edge_flows[*edge_id] += flow;
@@ -995,6 +1016,54 @@ fn id_kind_from_data_type(data_type: &DataType) -> Option<IdKind> {
     }
 }
 
+/// One row of an `edge_index_path` column: link positions, each checked
+/// against the number of links.
+fn index_path_value(array: &dyn Array, row: usize, n_links: usize) -> Result<Vec<usize>, String> {
+    if array.is_null(row) {
+        return Err(format!("{INDEX_PATH_COLUMN} cannot contain null values"));
+    }
+    let values = if let Some(paths) = array.as_any().downcast_ref::<ListArray>() {
+        paths.value(row)
+    } else if let Some(paths) = array.as_any().downcast_ref::<LargeListArray>() {
+        paths.value(row)
+    } else {
+        return Err(format!(
+            "{INDEX_PATH_COLUMN} must be a list of link positions"
+        ));
+    };
+    let positions: Vec<i64> = if let Some(values) = values.as_any().downcast_ref::<Int32Array>() {
+        values
+            .iter()
+            .map(|value| value.map(i64::from).unwrap_or(-1))
+            .collect()
+    } else if let Some(values) = values.as_any().downcast_ref::<Int64Array>() {
+        values.iter().map(|value| value.unwrap_or(-1)).collect()
+    } else if let Some(values) = values.as_any().downcast_ref::<UInt32Array>() {
+        values
+            .iter()
+            .map(|value| value.map(i64::from).unwrap_or(-1))
+            .collect()
+    } else {
+        return Err(format!(
+            "{INDEX_PATH_COLUMN} values must be int32, int64 or uint32 link positions"
+        ));
+    };
+    positions
+        .into_iter()
+        .map(|position| {
+            usize::try_from(position)
+                .ok()
+                .filter(|position| *position < n_links)
+                .ok_or_else(|| {
+                    format!(
+                        "{INDEX_PATH_COLUMN} holds {position}, which is not a link \
+                         position (0 to {n_links} - 1)"
+                    )
+                })
+        })
+        .collect()
+}
+
 fn external_edge_path_value(
     array: &dyn Array,
     row: usize,
@@ -1121,14 +1190,18 @@ fn disruption_to_batches(
 }
 
 fn od_flows_batch(rows: &[OdFlow], network: &PreparedNetwork) -> Result<RecordBatch, String> {
-    let edge_path = edge_path_array(rows, network)?;
+    let (path_column, edge_path) = if network.index_paths {
+        (INDEX_PATH_COLUMN, index_path_array(rows)?)
+    } else {
+        ("edge_path", edge_path_array(rows, network)?)
+    };
     let schema = Arc::new(Schema::new(vec![
         Field::new("origin_id", network.node_kind.data_type(), false),
         Field::new("destination_id", network.node_kind.data_type(), false),
         Field::new("flow", DataType::Float64, false),
-        // The path array picks its own string width (see `edge_path_array`),
-        // so the schema takes its type from the array.
-        Field::new("edge_path", edge_path.data_type().clone(), false),
+        // The path array picks its own type (see `edge_path_array`), so the
+        // schema takes its type from the array.
+        Field::new(path_column, edge_path.data_type().clone(), false),
         Field::new("cost", DataType::Float64, false),
     ]));
     RecordBatch::try_new(
@@ -1471,6 +1544,29 @@ fn external_id_array<'a>(
             Ok(Arc::new(builder.finish()) as ArrayRef)
         }
     }
+}
+
+/// The `edge_index_path` column: one list of link positions (`int32`) per
+/// row, about a quarter the size of string link ids.
+fn index_path_array(rows: &[OdFlow]) -> Result<ArrayRef, String> {
+    let total_links = rows.iter().map(|row| row.edge_path.len()).sum::<usize>();
+    if total_links > MAX_32BIT_OFFSET {
+        return Err(format!(
+            "the paths hold {total_links} link positions in total, more than the \
+             {MAX_32BIT_OFFSET} one path table can hold; assign without paths, or in parts"
+        ));
+    }
+    let mut builder =
+        ListBuilder::with_capacity(Int32Builder::with_capacity(total_links), rows.len());
+    for row in rows {
+        for edge in &row.edge_path {
+            let position = i32::try_from(*edge)
+                .map_err(|_| format!("link position {edge} does not fit in int32"))?;
+            builder.values().append_value(position);
+        }
+        builder.append(true);
+    }
+    Ok(Arc::new(builder.finish()) as ArrayRef)
 }
 
 /// Total bytes of the string edge ids in `rows`' paths.

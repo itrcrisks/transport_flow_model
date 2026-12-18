@@ -54,7 +54,7 @@ from transport_flow_model.convergence import ConvergenceWarning
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
-from transport_flow_model.paths import sum_link_attributes
+from transport_flow_model.paths import path_columns, sum_link_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +288,7 @@ def assign(
 
         - ``"sequential"``: ``capacity_constrained``, ``directed``,
           ``max_rounds``, ``residual_tolerance``, ``min_residual_flow``,
-          ``threads``, ``progress``.
+          ``threads``, ``progress``, ``path_ids``.
         - ``"msa"``: ``max_iterations``, ``target_gap``, ``time_limit_s``,
           ``cost_function``, ``distance_cost``, ``directed``.
 
@@ -343,6 +343,7 @@ def _assign_sequential(
     min_residual_flow: float = 0.0,
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
+    path_ids: str = "id",
 ) -> dict:
     """All-or-nothing sequential loading, optionally capacity-constrained.
 
@@ -354,7 +355,13 @@ def _assign_sequential(
     ``threads`` and ``progress`` are as for
     :func:`transport_flow_model.core.allocate`. Without a ``progress``
     callback, each round is logged at INFO level.
+
+    ``path_ids="index"`` writes paths as ``edge_index_path``, lists of link
+    positions in network link order, instead of ``edge_path`` lists of link
+    ids: about a quarter the size, and cheap to split into one row per link.
     """
+    if path_ids not in ("id", "index"):
+        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
     od = demand.to_table()
     core_demand = od.select(["origin_id", "destination_id", "value"]).rename_columns(
         ["origin_id", "destination_id", "flow"]
@@ -370,9 +377,10 @@ def _assign_sequential(
         threads=threads,
         progress=progress or _log_round,
         include_paths=include_paths,
+        index_paths=path_ids == "index",
     )
     report = result["report"]
-    paths = as_float64(result["od_flows"].select(list(PATH_COLUMNS)))
+    paths = as_float64(result["od_flows"].select(path_columns(result["od_flows"])))
     unassigned = as_float64(
         result["unassigned_od"].select(["origin_id", "destination_id", "flow"])
     ).rename_columns(["origin_id", "destination_id", "value"])

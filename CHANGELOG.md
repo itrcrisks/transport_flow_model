@@ -13,6 +13,14 @@ the versioning policy in the documentation).
 
 ### Added
 
+- Paths as link positions: `assign(..., "sequential", path_ids="index")`
+  writes `edge_index_path` (`list<int32>` of positions in network link
+  order) instead of `edge_path` (link ids), about a quarter the size and
+  quick to split into one row per link. `disrupt`, `sweep` and
+  `core.prepare_disruption` accept either form as the baseline and return
+  paths in the same form; `paths_to_ids` and `paths_to_index` convert
+  between them, and `sum_link_attributes` takes either.
+
 - `path_attributes=[...]` on `assign`, `disrupt` and `sweep(detail=True)`
   sums link columns (time, distance, ...) along each path into extra path
   table columns, including rerouted and repriced paths at the scenario's

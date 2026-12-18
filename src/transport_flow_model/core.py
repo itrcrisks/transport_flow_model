@@ -89,6 +89,7 @@ class PreparedNetwork:
         threads: int | None = None,
         progress: Callable[[dict[str, Any]], object] | None = None,
         include_paths: bool = True,
+        index_paths: bool = False,
     ) -> dict[str, Any]:
         """Allocate OD demand; see :func:`allocate`."""
         result = self._inner.allocate(
@@ -101,6 +102,7 @@ class PreparedNetwork:
             threads,
             progress,
             include_paths,
+            index_paths,
         )
         report = result.pop("report")
         tables = {name: _from_ffi_stream(payload) for name, payload in result.items()}
@@ -242,6 +244,7 @@ def allocate(
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
     include_paths: bool = True,
+    index_paths: bool = False,
 ) -> dict[str, Any]:
     """Allocate OD demand to least-cost paths.
 
@@ -271,6 +274,10 @@ def allocate(
     path lists are often most of the output, and not needed for link flows
     or skims.
 
+    With ``index_paths``, ``od_flows`` has ``edge_index_path`` (lists of
+    link positions in network link order, ``int32``) instead of
+    ``edge_path`` (lists of link ids).
+
     ``report`` holds ``rounds`` (the list of those dicts), and the flow
     unassigned because of the tolerances (``flow_below_tolerance``) or
     because the rounds ran out (``flow_at_max_rounds``).
@@ -285,6 +292,7 @@ def allocate(
         threads=threads,
         progress=progress,
         include_paths=include_paths,
+        index_paths=index_paths,
     )
 
 

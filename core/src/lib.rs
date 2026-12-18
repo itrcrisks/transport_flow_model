@@ -54,7 +54,9 @@ impl PyPreparedNetwork {
     /// each round of capacity-constrained allocation. Ctrl-C, or an exception
     /// raised by `progress`, stops the allocation after the current round
     /// and is raised here. Without `include_paths`, `od_flows` has empty
-    /// `edge_path` lists.
+    /// path lists. With `index_paths`, paths are written as
+    /// `edge_index_path`, lists of link positions in network order, instead
+    /// of `edge_path` lists of link ids.
     #[pyo3(signature = (
         od,
         capacity_constrained,
@@ -65,6 +67,7 @@ impl PyPreparedNetwork {
         threads=None,
         progress=None,
         include_paths=true,
+        index_paths=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn allocate<'py>(
@@ -79,6 +82,7 @@ impl PyPreparedNetwork {
         threads: Option<usize>,
         progress: Option<Py<PyAny>>,
         include_paths: bool,
+        index_paths: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if !(0.0..1.0).contains(&residual_tolerance) {
             return Err(PyValueError::new_err(format!(
@@ -148,6 +152,7 @@ impl PyPreparedNetwork {
                         flow.edge_path = Vec::new();
                     }
                 }
+                network.index_paths = index_paths;
                 let (od_flows, network_flows, unassigned_od) =
                     arrow_ffi::allocation_to_ffi(py, &output, network)?;
                 Ok((od_flows, network_flows, unassigned_od, output.report))
@@ -524,6 +529,7 @@ fn allocate_ffi<'py>(
         None,
         None,
         true,
+        false,
     )
 }
 

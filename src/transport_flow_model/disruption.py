@@ -35,7 +35,6 @@ import pyarrow.compute as pc
 
 from transport_flow_model import core
 from transport_flow_model.assignment import (
-    PATH_COLUMNS,
     AssignmentResult,
     as_float64,
     assign,
@@ -43,7 +42,12 @@ from transport_flow_model.assignment import (
 )
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
-from transport_flow_model.paths import sum_link_attributes
+from transport_flow_model.paths import (
+    INDEX_PATH,
+    path_column,
+    path_columns,
+    sum_link_attributes,
+)
 
 #: Columns of per-OD loss tables (``ScenarioResult.losses``).
 LOSS_COLUMNS = (
@@ -480,7 +484,9 @@ def sweep(
         details = {
             scenario.id: ScenarioDetail(
                 rerouted=as_float64(
-                    tables["rerouted_flows"].select(list(PATH_COLUMNS))
+                    tables["rerouted_flows"].select(
+                        path_columns(tables["rerouted_flows"])
+                    )
                 ),
                 isolated=as_float64(
                     tables["isolated_od"].select(
@@ -496,7 +502,9 @@ def sweep(
                         "rerouting_loss",
                     ),
                 ),
-                repriced=as_float64(tables["repriced"].select(list(PATH_COLUMNS))),
+                repriced=as_float64(
+                    tables["repriced"].select(path_columns(tables["repriced"]))
+                ),
                 link_flow_changes=pa.table(
                     {
                         "edge_id": edge_ids.take(
@@ -644,7 +652,9 @@ def _evaluate(
         reroute_edges=changed if reroute_changed and changed else None,
         costs=_base_costs(scenario_links).tolist() if new_costs else None,
     )
-    rerouted = as_float64(result["rerouted_flows"].select(list(PATH_COLUMNS)))
+    rerouted = as_float64(
+        result["rerouted_flows"].select(path_columns(result["rerouted_flows"]))
+    )
     isolated = as_float64(
         result["isolated_od"].select(["origin_id", "destination_id", "flow"])
     ).rename_columns(["origin_id", "destination_id", "value"])
@@ -652,7 +662,7 @@ def _evaluate(
     if new_costs and not reroute_changed:
         repriced, _ = _repriced_paths(links, paths, removed, new_costs)
     else:
-        repriced, _ = paths.select(list(PATH_COLUMNS)).slice(0, 0), None
+        repriced, _ = paths.select(path_columns(paths)).slice(0, 0), None
     if repriced.num_rows:
         losses = _add_repriced_losses(losses, repriced, paths)
     losses = as_float64(
@@ -747,11 +757,15 @@ def _repriced_paths(
     returns their baseline costs."""
     n_paths = paths.num_rows
     if n_paths == 0:
-        return paths.select(list(PATH_COLUMNS)), np.zeros(0)
-    edge_paths = paths["edge_path"].combine_chunks()
+        return paths.select(path_columns(paths)), np.zeros(0)
+    column = path_column(paths)
+    edge_paths = paths[column].combine_chunks()
     path_links = pc.list_flatten(edge_paths)
     parents = np.asarray(pc.list_parent_indices(edge_paths).to_numpy(), dtype=np.int64)
-    positions = pc.index_in(path_links, links["edge_id"])
+    if column == INDEX_PATH:
+        positions = pc.cast(path_links, pa.int64())
+    else:
+        positions = pc.index_in(path_links, links["edge_id"])
     positions = np.asarray(
         pc.fill_null(positions, -1).to_numpy(zero_copy_only=False), dtype=np.int64
     )
@@ -779,7 +793,7 @@ def _repriced_paths(
 
     keep = (per_path(is_changed) > 0) & ~(per_path(is_removed) > 0)
     delta = per_path(cost_change)[keep]
-    kept = paths.filter(pa.array(keep)).select(list(PATH_COLUMNS))
+    kept = paths.filter(pa.array(keep)).select(path_columns(paths))
     initial_cost = np.asarray(
         pc.cast(kept["cost"], pa.float64()).to_numpy(zero_copy_only=False), dtype=float
     )
