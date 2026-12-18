@@ -74,7 +74,7 @@ original path cost with the disrupted one gives the rerouting loss.
 ... ]
 [{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'edge_path': ['AC'], 'cost': 5}]
 >>> result.losses.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 3}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 30}]
 >>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
 {'AB': 0, 'BC': 0, 'AC': 10}
 
@@ -196,9 +196,9 @@ scenario also makes ``CD`` cost 10, so the cheapest detour is the direct link
 >>> result.repriced.to_pylist()
 [{'origin_id': 'C', 'destination_id': 'D', 'flow': 3, 'edge_path': ['CD'], 'cost': 10}]
 >>> result.losses.select(["origin_id", "initial_cost", "disrupted_cost", "rerouting_loss"]).to_pylist()
-[{'origin_id': 'A', 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 3}, {'origin_id': 'C', 'initial_cost': 2, 'disrupted_cost': 10, 'rerouting_loss': 8}]
+[{'origin_id': 'A', 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 30}, {'origin_id': 'C', 'initial_cost': 2, 'disrupted_cost': 10, 'rerouting_loss': 24}]
 >>> results.summary().to_pylist()
-[{'scenario_id': 'diversion', 'rerouted_flow': 10.0, 'isolated_flow': 0.0, 'rerouting_loss': 11.0, 'repriced_flow': 3.0}]
+[{'scenario_id': 'diversion', 'rerouted_flow': 10.0, 'isolated_flow': 0.0, 'rerouting_loss': 54.0, 'repriced_flow': 3.0}]
 
 The two kinds of flow are treated differently:
 
@@ -208,7 +208,9 @@ The two kinds of flow are treated differently:
   link, keep their path by default. They are listed in
   ``ScenarioResult.repriced`` with their new path cost (the baseline path cost
   plus the cost changes along it) and are included in ``losses``.
-- ``initial_cost`` in ``losses`` is always the baseline path cost.
+- ``initial_cost`` in ``losses`` is always the pair's baseline cost per
+  trip, and ``rerouting_loss`` is the pair's flow times the extra cost per
+  trip, rerouted and repriced flow together.
 
 Reroute flows on links whose cost changed
 -----------------------------------------

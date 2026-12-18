@@ -132,7 +132,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
             "flow": 10,
             "initial_cost": 2,
             "disrupted_cost": 5,
-            "rerouting_loss": 3,
+            "rerouting_loss": 30,
         },
         {
             "origin_id": "C",
@@ -140,7 +140,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
             "flow": 3,
             "initial_cost": 2,
             "disrupted_cost": 10,
-            "rerouting_loss": 8,
+            "rerouting_loss": 24,
         },
     ]
     assert _link_flows(result) == {"AB": 0, "BD": 0, "AC": 0, "CD": 3, "AD": 10}
@@ -154,7 +154,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
             "scenario_id": "s",
             "rerouted_flow": 10.0,
             "isolated_flow": 0.0,
-            "rerouting_loss": 11.0,
+            "rerouting_loss": 54.0,
             "repriced_flow": 3.0,
         }
     ]
@@ -174,7 +174,7 @@ def test_initial_cost_is_baseline_path_cost(links, od):
             "flow": 10,
             "initial_cost": 2,
             "disrupted_cost": 4,
-            "rerouting_loss": 2,
+            "rerouting_loss": 20,
         }
     ]
 
@@ -200,7 +200,7 @@ def test_cost_only_scenario_reprices_kept_paths(links, od):
             "flow": 3,
             "initial_cost": 2,
             "disrupted_cost": 4,
-            "rerouting_loss": 2,
+            "rerouting_loss": 6,
         }
     ]
     # Baseline flows are unchanged.
@@ -221,7 +221,7 @@ def test_reroute_changed_moves_flow_off_expensive_link(links, od):
             "cost": 11,
         }
     ]
-    assert kept.losses.to_pylist()[0]["rerouting_loss"] == 9
+    assert kept.losses.to_pylist()[0]["rerouting_loss"] == 90  # 10 trips, 9 more each
     assert _link_flows(kept)["BD"] == 10
 
     results = _run(links, od, [scenario], reroute_changed=True)
@@ -243,7 +243,7 @@ def test_reroute_changed_moves_flow_off_expensive_link(links, od):
             "flow": 10,
             "initial_cost": 2,
             "disrupted_cost": 4,
-            "rerouting_loss": 2,
+            "rerouting_loss": 20,
         }
     ]
     assert _link_flows(moved) == {"AB": 0, "BD": 0, "AC": 10, "CD": 13, "AD": 0}
@@ -366,7 +366,9 @@ def test_skip_unaffected_considers_changed_links(links, od):
     assert by_id["no-flow"].repriced.num_rows == 0
     assert by_id["no-flow"].losses.num_rows == 0
     # A link that got cheaper: kept paths with a negative loss.
-    assert by_id["flow"].losses.to_pylist()[0]["rerouting_loss"] == -1
+    assert (
+        by_id["flow"].losses.to_pylist()[0]["rerouting_loss"] == -3
+    )  # 3 trips, 1 less each
     summary = results.summary().to_pandas().set_index("scenario_id")
     assert summary.loc["no-flow", "repriced_flow"] == 0
     assert summary.loc["flow", "repriced_flow"] == 3
@@ -439,4 +441,4 @@ def test_network_without_cost_column(od):
         reroute_changed=True,
     ).results
     assert moved.rerouted.to_pylist()[0]["edge_path"] == ["AB", "BD"]
-    assert moved.losses.to_pylist()[0]["rerouting_loss"] == 1
+    assert moved.losses.to_pylist()[0]["rerouting_loss"] == 10  # 10 trips, 1 more each

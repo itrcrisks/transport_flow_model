@@ -146,7 +146,9 @@ def test_summary_table(links, od):
     # removing XX isolates everything from A; removing ZZ reroutes B->D via AA
     assert summary.loc["XX", "isolated_flow"] == pytest.approx(100.0)
     assert summary.loc["ZZ", "rerouted_flow"] == pytest.approx(50.0)
-    assert summary.loc["ZZ", "rerouting_loss"] == pytest.approx(45.0)
+    assert summary.loc["ZZ", "rerouting_loss"] == pytest.approx(
+        1125.0
+    )  # 25 trips, 45 more each
 
 
 def test_non_removal_deltas_not_implemented(links, od):

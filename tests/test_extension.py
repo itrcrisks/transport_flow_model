@@ -59,7 +59,7 @@ def test_extension_disrupt():
 
     assert list(rerouted_flows.loc[0, "edge_path"]) == [2]
     assert rerouted_flows.loc[0, "cost"] == 5.0
-    assert losses.loc[0, "rerouting_loss"] == 3.0
+    assert losses.loc[0, "rerouting_loss"] == 30.0
 
 
 def test_extension_allocate_string_ids():
@@ -117,7 +117,7 @@ def test_extension_disrupt_string_failed_edges():
 
     assert list(rerouted_flows.loc[0, "edge_path"]) == ["AC"]
     assert rerouted_flows.loc[0, "cost"] == 5.0
-    assert losses.loc[0, "rerouting_loss"] == 3.0
+    assert losses.loc[0, "rerouting_loss"] == 30.0
 
 
 def test_extension_allocate_unsigned_integer_ids():

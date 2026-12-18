@@ -2,9 +2,9 @@ Criticality and Rerouting Losses
 ================================
 
 A rerouting loss is what a disruption costs the flows that survive it: for
-each OD pair, its disrupted path cost minus its baseline path cost, over the
-flow that took it. Demand with no remaining path at all is not a loss — it
-is *isolated*, counted separately, because no finite cost describes it.
+each OD pair, the extra cost per trip of its new route, times the trips that
+took it. Demand with no remaining path at all is not a loss — it is
+*isolated*, counted separately, because no finite cost describes it.
 
 Per-OD losses
 -------------
@@ -44,24 +44,32 @@ Two OD pairs share the ``A -> B -> C`` corridor; one continues to ``D``.
 ... )
 
 Losing ``AB`` pushes both pairs onto costlier routes. ``losses`` reports one
-row per affected OD pair, with the costs it is the difference of.
+row per affected OD pair: the rerouted ``flow``, the cost per trip before
+(``initial_cost``) and after (``disrupted_cost``), and ``rerouting_loss``,
+the flow times their difference.
 
 >>> results.results[0].losses.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 3}, {'origin_id': 'A', 'destination_id': 'D', 'flow': 4, 'initial_cost': 3, 'disrupted_cost': 6, 'rerouting_loss': 3}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 30}, {'origin_id': 'A', 'destination_id': 'D', 'flow': 4, 'initial_cost': 3, 'disrupted_cost': 6, 'rerouting_loss': 12}]
 
-Losing ``CD`` affects only the pair that used it, but hurts it more: the
-detour to ``D`` costs ``9`` against a baseline of ``3``.
+Losing ``CD`` affects only the pair that used it, but hurts each of its
+trips more: the detour to ``D`` costs ``9`` against a baseline of ``3``.
 
 >>> results.results[1].losses.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'D', 'flow': 4, 'initial_cost': 3, 'disrupted_cost': 9, 'rerouting_loss': 6}]
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 4, 'initial_cost': 3, 'disrupted_cost': 9, 'rerouting_loss': 24}]
+
+When capacity limits split a pair's baseline flow over several paths, its
+``initial_cost`` is its mean baseline cost per trip, weighted by the flow on
+each path, over all its paths, not only those the failure cut. Likewise
+``disrupted_cost`` is the flow-weighted mean over the pair's new paths.
 
 Cost changes
 ------------
 
 A scenario that raises or lowers link costs without removing them produces
 *repriced* flow: demand that keeps its path but now pays a different price.
-Repriced flow counts in ``losses`` (its ``initial_cost`` is still the baseline
-path cost) and is summed separately as ``repriced_flow`` in ``summary()``.
+Repriced flow counts in ``losses`` (its ``initial_cost`` is still the
+baseline cost) and is summed separately as ``repriced_flow`` in
+``summary()``.
 Whether such flow should also reroute is your choice: by default it stays put,
 which measures the cost of a diversion to travellers who cannot change route,
 and ``reroute_changed=True`` lets it switch to a cheaper path. See
@@ -74,13 +82,15 @@ Ranking scenarios
 point for a criticality ranking.
 
 >>> results.summary().to_pandas().to_dict("records")
-[{'scenario_id': 'AB_fails', 'rerouted_flow': 14.0, 'isolated_flow': 0.0, 'rerouting_loss': 6.0, 'repriced_flow': 0.0}, {'scenario_id': 'CD_fails', 'rerouted_flow': 4.0, 'isolated_flow': 0.0, 'rerouting_loss': 6.0, 'repriced_flow': 0.0}]
+[{'scenario_id': 'AB_fails', 'rerouted_flow': 14.0, 'isolated_flow': 0.0, 'rerouting_loss': 42.0, 'repriced_flow': 0.0}, {'scenario_id': 'CD_fails', 'rerouted_flow': 4.0, 'isolated_flow': 0.0, 'rerouting_loss': 24.0, 'repriced_flow': 0.0}]
 
-Note that these two scenarios tie on ``rerouting_loss`` while disturbing
-very different amounts of traffic — 14 units against 4. Which link is
-"more critical" is a question about the ranking criterion, not one the
-model answers for you: the three columns are reported separately so you can
-choose. ``isolated_flow`` in particular does not belong in a cost total, since
+Note how the ranking depends on the criterion. ``AB_fails`` costs more in
+total (42 against 24) because it disturbs more traffic, 14 trips against 4;
+but each disturbed trip is hit harder by ``CD_fails``, 6 extra against 3.
+Which link is "more critical" is a question about the ranking criterion, not
+one the model answers for you: the columns are reported separately so you
+can choose, and ``rerouting_loss / rerouted_flow`` gives the loss per
+rerouted trip. ``isolated_flow`` in particular does not belong in a cost total, since
 demand that can no longer reach its destination has no rerouting cost at all.
 
 Losses compare against the baseline you passed in, so that baseline decides

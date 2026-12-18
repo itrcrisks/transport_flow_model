@@ -117,7 +117,7 @@ def test_disruption_reroutes_failed_short_path_to_remaining_path_and_records_los
                 "flow": [10],
                 "initial_cost": [2],
                 "disrupted_cost": [5],
-                "rerouting_loss": [3],
+                "rerouting_loss": [30],
             }
         ),
         ["origin_id", "destination_id"],
@@ -248,7 +248,7 @@ def test_capacity_constrained_disruption_isolates_residual_flow_after_rerouting(
                 "flow": [10],
                 "initial_cost": [2],
                 "disrupted_cost": [6],
-                "rerouting_loss": [4],
+                "rerouting_loss": [40],
             }
         ),
         ["origin_id", "destination_id"],

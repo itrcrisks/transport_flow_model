@@ -77,9 +77,17 @@ the versioning policy in the documentation).
   avoiding the cost of writing them.
 - Capacity-constrained allocation returns one path row per OD pair and path:
   a pair loaded on the same path in several rounds is one row, not one per
-  round. Disruption losses, which add up path costs per pair, change where a
-  pair used to have repeated rows (the getting-started tutorial's loss goes
-  from 21 to 13).
+  round.
+- **Disruption losses are flow-weighted totals.** Per OD pair, `initial_cost`
+  is the pair's mean baseline cost per trip, weighted by flow over all its
+  baseline paths; `disrupted_cost` is the flow-weighted mean cost per trip of
+  its rerouted and repriced paths; and `rerouting_loss` is
+  `flow * (disrupted_cost - initial_cost)`, the extra cost summed over those
+  trips. Previously the costs were summed over a pair's path rows (so a pair
+  split over two paths counted two path costs) and `rerouting_loss` was a
+  per-trip difference, unweighted by flow. `summary()["rerouting_loss"]` is
+  now the total extra cost of a scenario; divide by `rerouted_flow` (plus
+  `repriced_flow`) for a mean per trip.
 - String link ids in `edge_path` are written as `large_string` when a
   `string` column would pass 2 GiB, instead of overflowing; more than
   `2**31 - 1` link ids in all paths is a `ValueError`.

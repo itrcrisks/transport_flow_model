@@ -667,30 +667,16 @@ pub fn disrupt_with_reroute_edges(
         .copied()
         .collect::<Vec<_>>();
     let affected_edge_flags = edge_flags(&affected_edges, max_known_edge_id);
-    let mut initial_costs_by_od: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    let mut affected_flows = Vec::new();
-    for flow in existing_flows {
-        let is_affected = flow
-            .edge_path
-            .iter()
-            .any(|edge_id| affected_edge_flags.get(*edge_id).copied().unwrap_or(false));
-        if is_affected {
-            *initial_costs_by_od
-                .entry((flow.origin, flow.destination))
-                .or_insert(0.0) += flow.cost;
-            affected_flows.push(OdFlow {
-                origin: flow.origin,
-                destination: flow.destination,
-                flow: flow.flow,
-                edge_path: flow.edge_path.clone(),
-                cost: flow.cost,
-            });
-        }
-    }
-    let initial_costs_by_od = initial_costs_by_od
-        .into_iter()
-        .map(|((origin, destination), cost)| (origin, destination, cost))
+    let affected_flows = existing_flows
+        .iter()
+        .filter(|flow| {
+            flow.edge_path
+                .iter()
+                .any(|edge_id| affected_edge_flags.get(*edge_id).copied().unwrap_or(false))
+        })
+        .cloned()
         .collect::<Vec<_>>();
+    let initial_costs_by_od = initial_costs_for(&affected_flows, &mean_cost_by_od(existing_flows));
 
     disrupt_with_preprocessed(
         edges,
@@ -1238,6 +1224,58 @@ fn aggregate_demands(demands: &[Demand]) -> Vec<Demand> {
     aggregated
 }
 
+/// Each OD pair's mean path cost per trip, weighted by the flow on each of
+/// its paths. A pair whose paths carry no flow gets the plain mean.
+pub fn mean_cost_by_od(flows: &[OdFlow]) -> HashMap<(usize, usize), f64> {
+    // (sum of flow x cost, sum of flow, sum of cost, paths)
+    let mut sums: HashMap<(usize, usize), (f64, f64, f64, usize)> = HashMap::new();
+    for flow in flows {
+        let entry = sums
+            .entry((flow.origin, flow.destination))
+            .or_insert((0.0, 0.0, 0.0, 0));
+        entry.0 += flow.flow * flow.cost;
+        entry.1 += flow.flow;
+        entry.2 += flow.cost;
+        entry.3 += 1;
+    }
+    sums.into_iter()
+        .map(|(pair, (flow_cost, flow, cost, paths))| {
+            let mean = if flow > 0.0 {
+                flow_cost / flow
+            } else {
+                cost / paths as f64
+            };
+            (pair, mean)
+        })
+        .collect()
+}
+
+/// Initial costs, sorted by OD pair, for the pairs of `affected` flows: each
+/// pair's mean baseline cost from `mean_costs`.
+pub fn initial_costs_for(
+    affected: &[OdFlow],
+    mean_costs: &HashMap<(usize, usize), f64>,
+) -> Vec<(usize, usize, f64)> {
+    let pairs = affected
+        .iter()
+        .map(|flow| (flow.origin, flow.destination))
+        .collect::<std::collections::BTreeSet<_>>();
+    pairs
+        .into_iter()
+        .map(|(origin, destination)| {
+            let cost = mean_costs
+                .get(&(origin, destination))
+                .copied()
+                .unwrap_or(f64::NAN);
+            (origin, destination, cost)
+        })
+        .collect()
+}
+
+/// Losses per rerouted OD pair. `initial_cost` is the pair's mean baseline
+/// cost per trip and `disrupted_cost` the flow-weighted mean cost of its new
+/// paths, so `rerouting_loss`, `flow x (disrupted_cost - initial_cost)`, is
+/// the extra cost summed over the pair's rerouted trips.
 fn losses_from_initial_costs(
     initial_costs_by_od: &[(usize, usize, f64)],
     disrupted: &[OdFlow],
@@ -1254,26 +1292,25 @@ fn losses_from_initial_costs(
         Cow::Owned(rows)
     };
 
-    // Aggregate disrupted flows per OD pair without constructing intermediate tuple vectors.
-    let mut disrupted_by_od: BTreeMap<(usize, usize), (f64, f64)> = BTreeMap::new();
+    let mean_disrupted = mean_cost_by_od(disrupted);
+    let mut flow_by_od: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for flow in disrupted {
-        let entry = disrupted_by_od
+        *flow_by_od
             .entry((flow.origin, flow.destination))
-            .or_insert((0.0, 0.0));
-        entry.0 += flow.flow;
-        entry.1 += flow.cost;
+            .or_insert(0.0) += flow.flow;
     }
 
-    let mut losses = Vec::with_capacity(disrupted_by_od.len());
-    for ((origin, destination), (flow, disrupted_cost)) in disrupted_by_od {
+    let mut losses = Vec::with_capacity(flow_by_od.len());
+    for ((origin, destination), flow) in flow_by_od {
         let initial_cost = lookup_cost(initial_costs.as_ref(), origin, destination);
+        let disrupted_cost = mean_disrupted[&(origin, destination)];
         losses.push(Loss {
             origin,
             destination,
             flow,
             initial_cost,
             disrupted_cost,
-            rerouting_loss: disrupted_cost - initial_cost,
+            rerouting_loss: flow * (disrupted_cost - initial_cost),
         });
     }
     losses
@@ -1458,7 +1495,7 @@ mod tests {
         assert_eq!(result.rerouted_flows[0].edge_path, vec![2]);
         assert_eq!(result.rerouted_flows[0].cost, 5.0);
         assert!(result.isolated_od.is_empty());
-        assert_eq!(result.losses[0].rerouting_loss, 3.0);
+        assert_eq!(result.losses[0].rerouting_loss, 30.0); // 10 trips, 3 more each
     }
 
     #[test]
@@ -1481,7 +1518,7 @@ mod tests {
         let result = disrupt_with_reroute_edges(&edges, &existing, &[], &[1], true, true);
         assert_eq!(result.rerouted_flows[0].edge_path, vec![2]);
         assert_eq!(result.losses[0].initial_cost, 2.0);
-        assert_eq!(result.losses[0].rerouting_loss, 3.0);
+        assert_eq!(result.losses[0].rerouting_loss, 30.0); // 10 trips, 3 more each
 
         // A reroute edge is not removed: it is still used when cheapest.
         let edges = vec![
@@ -1651,5 +1688,41 @@ mod tests {
                 assert!((cost - full[*target]).abs() < 1e-9);
             }
         }
+    }
+
+    #[test]
+    fn loss_compares_with_the_pairs_mean_baseline_cost() {
+        // The pair 0 -> 1 has 6 trips on link 0 (cost 2) and 4 on links 1-2
+        // (cost 4): a mean of 2.8 per trip. Failing link 1 moves the 4 trips
+        // to links 3-4 (cost 7), as link 0 is full.
+        let edges = vec![
+            edge(0, 1, 0, 2.0, Some(6.0)),
+            edge(0, 2, 1, 2.0, Some(100.0)),
+            edge(2, 1, 2, 2.0, Some(100.0)),
+            edge(0, 3, 3, 3.0, Some(100.0)),
+            edge(3, 1, 4, 4.0, Some(100.0)),
+        ];
+        let existing = vec![
+            OdFlow {
+                origin: 0,
+                destination: 1,
+                flow: 6.0,
+                edge_path: vec![0],
+                cost: 2.0,
+            },
+            OdFlow {
+                origin: 0,
+                destination: 1,
+                flow: 4.0,
+                edge_path: vec![1, 2],
+                cost: 4.0,
+            },
+        ];
+        let result = disrupt(&edges, &existing, &[1], true, true);
+        let loss = &result.losses[0];
+        assert_eq!(loss.flow, 4.0);
+        assert!((loss.initial_cost - 2.8).abs() < 1e-12);
+        assert_eq!(loss.disrupted_cost, 7.0);
+        assert!((loss.rerouting_loss - 4.0 * (7.0 - 2.8)).abs() < 1e-12);
     }
 }

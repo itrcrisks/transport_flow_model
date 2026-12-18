@@ -197,10 +197,12 @@ class ScenarioResult:
     - ``link_flows``: the scenario link table (with changed costs) and the
       resulting ``flow``: kept and repriced baseline flows plus rerouted
       flows.
-    - ``losses``: per-OD ``flow``, ``initial_cost`` (summed baseline path
-      costs), ``disrupted_cost`` (summed scenario path costs) and
-      ``rerouting_loss`` (their difference), over rerouted and repriced
-      flows.
+    - ``losses``: per OD pair with rerouted or repriced flow: that ``flow``,
+      ``initial_cost`` (the pair's mean baseline cost per trip, weighted by
+      flow over all its baseline paths), ``disrupted_cost`` (the flow-weighted
+      mean cost per trip of its rerouted and repriced paths) and
+      ``rerouting_loss``, ``flow * (disrupted_cost - initial_cost)``: the
+      extra cost summed over those trips.
     - ``repriced``: baseline paths kept although they use a link whose cost
       changed (columns as ``rerouted``), with ``cost`` the baseline path cost
       plus the cost changes of the changed links on the path. Empty when
@@ -356,11 +358,11 @@ def _evaluate(
     ).rename_columns(["origin_id", "destination_id", "value"])
     losses = result["losses"].select(list(LOSS_COLUMNS))
     if new_costs and not reroute_changed:
-        repriced, initial_cost = _repriced_paths(links, paths, removed, new_costs)
+        repriced, _ = _repriced_paths(links, paths, removed, new_costs)
     else:
-        repriced, initial_cost = paths.select(list(PATH_COLUMNS)).slice(0, 0), None
+        repriced, _ = paths.select(list(PATH_COLUMNS)).slice(0, 0), None
     if repriced.num_rows:
-        losses = _add_repriced_losses(losses, repriced, initial_cost)
+        losses = _add_repriced_losses(losses, repriced, paths)
     losses = coerce_integral(
         losses,
         columns=("flow", "initial_cost", "disrupted_cost", "rerouting_loss"),
@@ -498,33 +500,53 @@ def _repriced_paths(
 
 
 def _add_repriced_losses(
-    losses: pa.Table, repriced: pa.Table, initial_cost: np.ndarray
+    losses: pa.Table, repriced: pa.Table, base_paths: pa.Table
 ) -> pa.Table:
-    """Add repriced paths to per-OD losses, summing costs per OD pair as for
-    rerouted flows. OD pairs keep the order of ``losses``, then of
-    ``repriced``."""
+    """Add repriced paths to per-OD losses.
+
+    As for rerouted flows, a pair's ``initial_cost`` is its flow-weighted mean
+    baseline cost over all its baseline paths, its ``disrupted_cost`` the
+    flow-weighted mean over its rerouted and repriced paths, and its
+    ``rerouting_loss`` ``flow * (disrupted_cost - initial_cost)``. OD pairs
+    keep the order of ``losses``, then of ``repriced``.
+    """
     n_losses = losses.num_rows
     origin_type = losses.schema.field("origin_id").type
     destination_type = losses.schema.field("destination_id").type
+    pair_means = _mean_cost_by_od(base_paths, origin_type, destination_type)
+    repriced_pairs = pa.table(
+        {
+            "origin_id": repriced["origin_id"].combine_chunks().cast(origin_type),
+            "destination_id": repriced["destination_id"]
+            .combine_chunks()
+            .cast(destination_type),
+            "order": pa.array(np.arange(repriced.num_rows)),
+        }
+    )
+    repriced_initial = (
+        repriced_pairs.join(pair_means, ["origin_id", "destination_id"])
+        .sort_by("order")["mean_cost"]
+        .combine_chunks()
+    )
+    flows = _float_concat(losses["flow"], repriced["flow"])
+    disrupted = _float_concat(losses["disrupted_cost"], repriced["cost"])
     rows = pa.table(
         {
             "origin_id": pa.concat_arrays(
                 [
                     losses["origin_id"].combine_chunks().cast(origin_type),
-                    repriced["origin_id"].combine_chunks().cast(origin_type),
+                    repriced_pairs["origin_id"].combine_chunks(),
                 ]
             ),
             "destination_id": pa.concat_arrays(
                 [
                     losses["destination_id"].combine_chunks().cast(destination_type),
-                    repriced["destination_id"].combine_chunks().cast(destination_type),
+                    repriced_pairs["destination_id"].combine_chunks(),
                 ]
             ),
-            "flow": _float_concat(losses["flow"], repriced["flow"]),
-            "initial_cost": _float_concat(
-                losses["initial_cost"], pa.array(initial_cost)
-            ),
-            "disrupted_cost": _float_concat(losses["disrupted_cost"], repriced["cost"]),
+            "flow": flows,
+            "initial_cost": _float_concat(losses["initial_cost"], repriced_initial),
+            "flow_cost": pc.multiply(flows, disrupted),
             "order": pa.array(np.arange(n_losses + repriced.num_rows)),
         }
     )
@@ -533,23 +555,52 @@ def _add_repriced_losses(
         .aggregate(
             [
                 ("flow", "sum"),
-                ("initial_cost", "sum"),
-                ("disrupted_cost", "sum"),
+                # Every row of a pair carries the pair's mean baseline cost.
+                ("initial_cost", "max"),
+                ("flow_cost", "sum"),
                 ("order", "min"),
             ]
         )
         .sort_by("order_min")
     )
-    initial = grouped["initial_cost_sum"]
-    disrupted = grouped["disrupted_cost_sum"]
+    flow = grouped["flow_sum"]
+    initial = grouped["initial_cost_max"]
+    disrupted = pc.divide(grouped["flow_cost_sum"], flow)
     return pa.table(
         {
             "origin_id": grouped["origin_id"],
             "destination_id": grouped["destination_id"],
-            "flow": grouped["flow_sum"],
+            "flow": flow,
             "initial_cost": initial,
             "disrupted_cost": disrupted,
-            "rerouting_loss": pc.subtract(disrupted, initial),
+            "rerouting_loss": pc.multiply(flow, pc.subtract(disrupted, initial)),
+        }
+    )
+
+
+def _mean_cost_by_od(
+    paths: pa.Table, origin_type: pa.DataType, destination_type: pa.DataType
+) -> pa.Table:
+    """Each OD pair's flow-weighted mean path cost (``mean_cost``)."""
+    flow = pc.cast(paths["flow"], pa.float64())
+    cost = pc.cast(paths["cost"], pa.float64())
+    grouped = (
+        pa.table(
+            {
+                "origin_id": paths["origin_id"].cast(origin_type),
+                "destination_id": paths["destination_id"].cast(destination_type),
+                "flow": flow,
+                "flow_cost": pc.multiply(flow, cost),
+            }
+        )
+        .group_by(["origin_id", "destination_id"], use_threads=False)
+        .aggregate([("flow", "sum"), ("flow_cost", "sum")])
+    )
+    return pa.table(
+        {
+            "origin_id": grouped["origin_id"],
+            "destination_id": grouped["destination_id"],
+            "mean_cost": pc.divide(grouped["flow_cost_sum"], grouped["flow_sum"]),
         }
     )
 

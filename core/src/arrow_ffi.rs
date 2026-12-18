@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
@@ -616,6 +616,9 @@ pub struct PreparedOdPaths {
     /// not scale to the 10M-edge networks in `DEVELOPMENT.md`.
     indptr: Vec<u32>,
     rows_by_edge: Vec<u32>,
+    /// Each OD pair's flow-weighted mean baseline path cost, over all its
+    /// paths: the initial cost of its rerouted trips.
+    mean_cost_by_od: HashMap<(usize, usize), f64>,
 }
 
 impl PreparedOdPaths {
@@ -643,22 +646,15 @@ impl PreparedOdPaths {
         rows.sort_unstable();
         rows.dedup();
 
-        let mut affected_flows = Vec::with_capacity(rows.len());
-        let mut initial_costs_by_od: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-        for row in rows {
-            let flow = &self.flows[row as usize];
-            *initial_costs_by_od
-                .entry((flow.origin, flow.destination))
-                .or_insert(0.0) += flow.cost;
-            affected_flows.push(flow.clone());
-        }
-
+        let affected_flows = rows
+            .into_iter()
+            .map(|row| self.flows[row as usize].clone())
+            .collect::<Vec<_>>();
+        let initial_costs_by_od =
+            crate::core::initial_costs_for(&affected_flows, &self.mean_cost_by_od);
         DisruptionInputs {
             affected_flows,
-            initial_costs_by_od: initial_costs_by_od
-                .into_iter()
-                .map(|((origin, destination), cost)| (origin, destination, cost))
-                .collect(),
+            initial_costs_by_od,
         }
     }
 
@@ -720,6 +716,7 @@ fn prepare_od_paths_batches(
     let (indptr, rows_by_edge) = build_edge_index(&flows, &uses_per_edge);
 
     Ok(PreparedOdPaths {
+        mean_cost_by_od: crate::core::mean_cost_by_od(&flows),
         flows,
         current_edge_flows,
         indptr,
