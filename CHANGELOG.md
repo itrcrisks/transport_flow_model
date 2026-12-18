@@ -13,6 +13,12 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `path_attributes=[...]` on `assign`, `disrupt` and `sweep(detail=True)`
+  sums link columns (time, distance, ...) along each path into extra path
+  table columns, including rerouted and repriced paths at the scenario's
+  values. `sum_link_attributes(paths, links, attributes)` does the same for
+  any path table.
+
 - `sweep(network, scenarios, base, ...)` evaluates many disruption scenarios
   in parallel against one parsed baseline, returning a `SweepResult` with one
   summary row per scenario (`evaluated`, `affected_flow`, `rerouted_flow`,

@@ -63,3 +63,33 @@ was assigned, so ``unassigned`` is empty.
 [{'origin_id': 'A', 'destination_id': 'B', 'cost': 8.0}]
 >>> result.unassigned.num_rows
 0
+
+Sum link attributes along paths
+-------------------------------
+
+Paths are often wanted for their totals: time, distance or any other link
+attribute summed along each path. ``path_attributes`` adds one column per
+attribute to ``result.paths``, computed inside the package rather than by
+splitting the path lists:
+
+>>> timed = Network.from_dataframe(
+...     pd.DataFrame(
+...         {
+...             "edge_from": ["A", "A", "C"],
+...             "edge_to": ["B", "C", "B"],
+...             "edge_id": ["AB", "AC", "CB"],
+...             "cost": [10, 3, 5],
+...             "minutes": [12.0, 4.0, 6.0],
+...             "km": [9.0, 3.0, 5.5],
+...         }
+...     )
+... )
+>>> result = assign(
+...     timed, demand, include_paths=True, path_attributes=["minutes", "km"]
+... )
+>>> result.paths.select(["origin_id", "cost", "minutes", "km"]).to_pylist()
+[{'origin_id': 'A', 'cost': 8.0, 'minutes': 10.0, 'km': 8.5}]
+
+:func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
+take the same option for their rerouted and repriced paths, and
+:func:`~transport_flow_model.sum_link_attributes` works on any path table.

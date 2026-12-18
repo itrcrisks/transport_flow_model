@@ -43,6 +43,7 @@ from transport_flow_model.assignment import (
 )
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
+from transport_flow_model.paths import sum_link_attributes
 
 #: Columns of per-OD loss tables (``ScenarioResult.losses``).
 LOSS_COLUMNS = (
@@ -265,6 +266,7 @@ def disrupt(
     method: str = "sequential",
     skip_unaffected: bool = True,
     reroute_changed: bool = False,
+    path_attributes: Sequence[str] = (),
     **options: Any,
 ) -> DisruptionResults:
     """Evaluate disruption scenarios against a baseline assignment.
@@ -288,12 +290,23 @@ def disrupt(
     With ``skip_unaffected`` (default), scenarios whose removed or changed
     links carry no baseline flow are skipped and listed in
     ``DisruptionResults.skipped``.
+
+    ``path_attributes`` names link columns to sum along the rerouted and
+    repriced paths (and the baseline paths, when ``disrupt`` assigns them),
+    as for :func:`~transport_flow_model.assign`.
     """
     start = time.perf_counter()
     if base is None:
         if demand is None:
             raise ValueError("disrupt requires either a base result or demand")
-        base = assign(network, demand, method, include_paths=True, **options)
+        base = assign(
+            network,
+            demand,
+            method,
+            include_paths=True,
+            path_attributes=path_attributes,
+            **options,
+        )
     if base.paths is None:
         raise ValueError("base assignment must include paths (include_paths=True)")
 
@@ -314,18 +327,19 @@ def disrupt(
         if skip_unaffected and not _affects_flow(edge_ids, flows, touched):
             skipped.append(scenario)
             continue
-        results.append(
-            _evaluate(
-                prepared,
-                links,
-                base.paths,
-                scenario,
-                removed,
-                new_costs,
-                reroute_changed,
-                options,
-            )
+        result = _evaluate(
+            prepared,
+            links,
+            base.paths,
+            scenario,
+            removed,
+            new_costs,
+            reroute_changed,
+            options,
         )
+        if path_attributes:
+            result = _with_path_attributes(result, path_attributes)
+        results.append(result)
     return DisruptionResults(
         base=base,
         results=tuple(results),
@@ -379,6 +393,7 @@ def sweep(
     reroute_changed: bool = False,
     skip_unaffected: bool = True,
     detail: bool = False,
+    path_attributes: Sequence[str] = (),
     threads: int | None = None,
 ) -> SweepResult:
     """Evaluate many disruption scenarios in parallel, as summaries.
@@ -401,8 +416,12 @@ def sweep(
     keep their route and are repriced.
 
     ``base`` must include paths. With ``detail=True`` each scenario's tables
-    are returned too (see :class:`ScenarioDetail`).
+    are returned too (see :class:`ScenarioDetail`), and ``path_attributes``
+    names link columns to sum along their rerouted and repriced paths, with
+    the scenario's changes to those columns applied.
     """
+    if path_attributes and not detail:
+        raise ValueError("path_attributes needs detail=True")
     start = time.perf_counter()
     if base.paths is None:
         raise ValueError("base assignment must include paths (include_paths=True)")
@@ -491,8 +510,48 @@ def sweep(
             )
             for scenario, tables in zip(scenarios, result["details"])
         }
+        if path_attributes:
+            details = {
+                scenario.id: _detail_with_path_attributes(
+                    details[scenario.id],
+                    links,
+                    path_attributes,
+                    _attribute_overrides(core_scenario, measures),
+                )
+                for scenario, core_scenario in zip(scenarios, core_scenarios)
+            }
     return SweepResult(
         summary=summary, details=details, wall_time_s=time.perf_counter() - start
+    )
+
+
+def _attribute_overrides(
+    core_scenario: Mapping[str, Any], measures: Sequence[str]
+) -> dict[str, dict[Any, float]]:
+    """A sweep scenario's measure changes, as link id to value per measure."""
+    return {
+        name: dict(zip(edges, values))
+        for name, edges, values in zip(
+            measures, core_scenario["measure_edges"], core_scenario["measure_values"]
+        )
+        if edges
+    }
+
+
+def _detail_with_path_attributes(
+    detail: ScenarioDetail,
+    links: pa.Table,
+    attributes: Sequence[str],
+    overrides: Mapping[str, Mapping[Any, float]],
+) -> ScenarioDetail:
+    return dataclasses.replace(
+        detail,
+        rerouted=sum_link_attributes(
+            detail.rerouted, links, attributes, overrides=overrides
+        ),
+        repriced=sum_link_attributes(
+            detail.repriced, links, attributes, overrides=overrides
+        ),
     )
 
 
@@ -546,6 +605,24 @@ def _sweep_scenario(
         "measure_edges": measure_edges,
         "measure_values": measure_new,
     }
+
+
+def _with_path_attributes(
+    result: ScenarioResult, attributes: Sequence[str]
+) -> ScenarioResult:
+    """``result`` with ``attributes`` summed along its rerouted and repriced
+    paths, from the scenario's link table."""
+    links = result.link_flows
+    repriced = result.repriced
+    return dataclasses.replace(
+        result,
+        rerouted=sum_link_attributes(result.rerouted, links, attributes),
+        repriced=(
+            sum_link_attributes(repriced, links, attributes)
+            if repriced is not None
+            else None
+        ),
+    )
 
 
 def _evaluate(

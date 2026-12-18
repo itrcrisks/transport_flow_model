@@ -41,7 +41,7 @@ from __future__ import annotations
 import logging
 import time
 import warnings
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -54,6 +54,7 @@ from transport_flow_model.convergence import ConvergenceWarning
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
+from transport_flow_model.paths import sum_link_attributes
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +257,7 @@ def assign(
     method: str = "sequential",
     *,
     include_paths: bool = False,
+    path_attributes: Sequence[str] = (),
     seed: int | None = None,
     **options: Any,
 ) -> AssignmentResult:
@@ -274,6 +276,11 @@ def assign(
     include_paths : bool
         Also return per-path detail (costs memory on large problems). An
         equilibrium method has no single path per OD pair and rejects it.
+    path_attributes : sequence of str
+        Link columns (such as ``"time_min"`` or ``"length_km"``) to sum
+        along each path, as extra ``paths`` columns of the same name; see
+        :func:`~transport_flow_model.sum_link_attributes`. Needs
+        ``include_paths``.
     seed : int, optional
         Random seed, recorded in provenance; deterministic methods ignore it.
     **options
@@ -295,8 +302,14 @@ def assign(
             f"Unknown assignment method {method!r}; "
             f"available: {', '.join(sorted(METHODS))}"
         ) from None
+    if path_attributes and not include_paths:
+        raise ValueError("path_attributes needs include_paths=True")
     start = time.perf_counter()
     output = backend(network, demand, include_paths=include_paths, **options)
+    if path_attributes and output.get("paths") is not None:
+        output["paths"] = sum_link_attributes(
+            output["paths"], network.to_table(), path_attributes
+        )
     wall_time_s = time.perf_counter() - start
     return AssignmentResult(
         link_flows=output["link_flows"],

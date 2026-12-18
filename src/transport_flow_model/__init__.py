@@ -25,6 +25,7 @@ from .disruption import (
 )
 from .model import compute_losses
 from .network import Network
+from .paths import sum_link_attributes
 from .radiation import RadiationModel, radiation_flows, radiation_probabilities
 
 try:
@@ -68,5 +69,6 @@ __all__ = [
     "radiation_probabilities",
     "relative_gap",
     "scale_to_aggregate",
+    "sum_link_attributes",
     "sweep",
 ]
