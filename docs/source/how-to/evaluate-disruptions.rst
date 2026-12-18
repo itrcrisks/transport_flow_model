@@ -44,7 +44,7 @@ appears in ``isolated`` and no rerouted flow is returned.
 >>> isolated.rerouted.num_rows
 0
 >>> isolated.isolated.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 10.0}]
+[{'origin_id': 'A', 'destination_id': 'C', 'value': 10.0, 'reason': 'no_path'}]
 
 Rerouting to an alternative path
 --------------------------------
@@ -156,7 +156,7 @@ room for only part of the affected flow, the residual demand is isolated.
 ... ]
 [{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AD', 'DC'], 'cost': 6.0}]
 >>> capacity_result.isolated.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 5.0}]
+[{'origin_id': 'A', 'destination_id': 'C', 'value': 5.0, 'reason': 'capacity'}]
 >>> capacity_result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
 {'AB': 0.0, 'BC': 0.0, 'AD': 10.0, 'DC': 10.0}
 

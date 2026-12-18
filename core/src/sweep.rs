@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use rayon::prelude::*;
 
 use crate::arrow_ffi::PreparedOdPaths;
-use crate::core::{self, Demand, Edge, Loss, OdFlow, CAPACITY_EPSILON};
+use crate::core::{self, Demand, Edge, Loss, OdFlow, UnassignedReason, CAPACITY_EPSILON};
 
 /// One scenario: links removed, and links whose cost or other measures
 /// change. Link indices are positions in the network's link list.
@@ -65,6 +65,8 @@ pub struct ScenarioSummary {
 pub struct ScenarioDetail {
     pub rerouted: Vec<OdFlow>,
     pub isolated: Vec<Demand>,
+    /// Why each row of `isolated` could not be rerouted.
+    pub isolated_reasons: Vec<UnassignedReason>,
     pub losses: Vec<Loss>,
     /// Baseline paths kept at their changed cost.
     pub repriced: Vec<OdFlow>,
@@ -330,6 +332,7 @@ fn evaluate(
         ScenarioDetail {
             rerouted: output.rerouted_flows,
             isolated: output.isolated_od,
+            isolated_reasons: output.isolated_reasons,
             losses,
             repriced,
             link_flow_changes,

@@ -189,8 +189,11 @@ class AssignmentResult:
     - ``skims``: per OD pair, the flow-weighted mean ``cost`` over its
       assigned paths.
     - ``unassigned``: OD demand (``origin_id``, ``destination_id``,
-      ``value``) that could not be assigned (disconnected or out of
-      capacity).
+      ``value``) that could not be assigned, with a ``reason`` per row:
+      ``no_path`` (unreachable even ignoring capacity), ``capacity`` (every
+      path has a full link), ``tolerance`` (a remainder dropped by
+      ``residual_tolerance`` or ``min_residual_flow``), ``max_rounds`` or
+      ``stopped``. A pair can have one row per reason.
     - ``paths``: per-path detail (``origin_id``, ``destination_id``,
       ``flow``, ``edge_path``, ``cost``), one row per OD pair and path;
       only populated when ``assign(..., include_paths=True)``.
@@ -449,8 +452,10 @@ def _assign_sequential(
     report = result["report"]
     paths = as_float64(result["od_flows"].select(path_columns(result["od_flows"])))
     unassigned = as_float64(
-        result["unassigned_od"].select(["origin_id", "destination_id", "flow"])
-    ).rename_columns(["origin_id", "destination_id", "value"])
+        result["unassigned_od"].select(
+            ["origin_id", "destination_id", "flow", "reason"]
+        )
+    ).rename_columns(["origin_id", "destination_id", "value", "reason"])
     return {
         "link_flows": link_flows_table(network.to_table(), result["network_flows"]),
         "skims": _skims_from_paths(paths),
@@ -862,8 +867,10 @@ class _MSAContext:
         )
         if self.unassigned is None:
             self.unassigned = as_float64(
-                result["unassigned_od"].select(["origin_id", "destination_id", "flow"])
-            ).rename_columns(["origin_id", "destination_id", "value"])
+                result["unassigned_od"].select(
+                    ["origin_id", "destination_id", "flow", "reason"]
+                )
+            ).rename_columns(["origin_id", "destination_id", "value", "reason"])
         flows = link_flows_table(self.links, result["network_flows"])
         return flows["flow"].to_numpy(zero_copy_only=False).astype("float64")
 
@@ -1205,6 +1212,7 @@ def _empty_unassigned() -> pa.Table:
             "origin_id": pa.array([], type=pa.int64()),
             "destination_id": pa.array([], type=pa.int64()),
             "value": pa.array([], type=pa.float64()),
+            "reason": pa.array([], type=pa.string()),
         }
     )
 

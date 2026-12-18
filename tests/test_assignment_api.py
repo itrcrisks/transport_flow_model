@@ -55,7 +55,9 @@ def test_sequential_matches_legacy_allocate(links, od):
         check_dtype=False,
     )
     pd.testing.assert_frame_equal(
-        result.unassigned.to_pandas().rename(columns={"value": "flow"}),
+        result.unassigned.to_pandas()
+        .drop(columns="reason")
+        .rename(columns={"value": "flow"}),
         legacy.unassigned_od.to_dataframe(),
         # The legacy classes cast whole numbers to int64; results are float64.
         check_dtype=False,

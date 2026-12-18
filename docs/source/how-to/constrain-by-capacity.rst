@@ -90,9 +90,14 @@ receives ``5`` and leaves ``5`` unassigned.
 >>> constrained.unassigned.to_pandas().sort_values(
 ...     ["origin_id", "destination_id"]
 ... ).to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'D', 'value': 5.0}, {'origin_id': 'B', 'destination_id': 'D', 'value': 5.0}]
+[{'origin_id': 'A', 'destination_id': 'D', 'value': 5.0, 'reason': 'capacity'}, {'origin_id': 'B', 'destination_id': 'D', 'value': 5.0, 'reason': 'capacity'}]
 >>> constrained.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
 {'AC': 5.0, 'BC': 5.0, 'CD': 10.0}
+
+Each unassigned row says why: ``capacity`` here, as a path exists but its
+links are full; ``no_path`` when the destination cannot be reached at all;
+and ``tolerance``, ``max_rounds`` or ``stopped`` for demand the options
+below leave out.
 
 This is a heuristic, and an order-dependent one: demand is taken pair by
 pair, so which pair gets the last of a scarce link depends on the order the

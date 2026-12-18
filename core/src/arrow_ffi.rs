@@ -913,7 +913,14 @@ pub fn scenario_detail_to_ffi<'py>(
 ) -> Result<FourStreams<'py>, String> {
     Ok((
         batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.rerouted, network)?])?,
-        batches_to_pyarrow_stream(py, vec![demands_batch(&detail.isolated, network)?])?,
+        batches_to_pyarrow_stream(
+            py,
+            vec![demands_batch(
+                &detail.isolated,
+                &detail.isolated_reasons,
+                network,
+            )?],
+        )?,
         batches_to_pyarrow_stream(py, vec![losses_batch(&detail.losses, network)?])?,
         batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.repriced, network)?])?,
     ))
@@ -1173,7 +1180,7 @@ fn allocation_to_batches(
     Ok((
         od_flows_batch(&output.od_flows, network)?,
         network_flows_batch(&output.network_flows, network)?,
-        demands_batch(&output.unassigned_od, network)?,
+        demands_batch(&output.unassigned_od, &output.unassigned_reasons, network)?,
     ))
 }
 
@@ -1184,7 +1191,7 @@ fn disruption_to_batches(
     Ok((
         od_flows_batch(&output.rerouted_flows, network)?,
         network_flows_batch(&output.network_flows, network)?,
-        demands_batch(&output.isolated_od, network)?,
+        demands_batch(&output.isolated_od, &output.isolated_reasons, network)?,
         losses_batch(&output.losses, network)?,
     ))
 }
@@ -1264,12 +1271,21 @@ fn network_flows_batch(
     .map_err(|error| error.to_string())
 }
 
-fn demands_batch(rows: &[Demand], network: &PreparedNetwork) -> Result<RecordBatch, String> {
+/// Unassigned or isolated demand, with a `reason` column for each row.
+fn demands_batch(
+    rows: &[Demand],
+    reasons: &[crate::core::UnassignedReason],
+    network: &PreparedNetwork,
+) -> Result<RecordBatch, String> {
     let schema = Arc::new(Schema::new(vec![
         Field::new("origin_id", network.node_kind.data_type(), false),
         Field::new("destination_id", network.node_kind.data_type(), false),
         Field::new("flow", DataType::Float64, false),
+        Field::new("reason", DataType::Utf8, false),
     ]));
+    if reasons.len() != rows.len() {
+        return Err("one unassigned reason per row is needed".to_string());
+    }
     RecordBatch::try_new(
         schema,
         vec![
@@ -1283,6 +1299,9 @@ fn demands_batch(rows: &[Demand], network: &PreparedNetwork) -> Result<RecordBat
                 network.node_kind,
             )?,
             float_array(rows.iter().map(|row| row.flow)),
+            Arc::new(StringArray::from_iter_values(
+                reasons.iter().map(|reason| reason.as_str()),
+            )) as ArrayRef,
         ],
     )
     .map_err(|error| error.to_string())
@@ -1913,6 +1932,7 @@ mod tests {
                 flow: 7.0,
             }],
             unassigned_od: Vec::new(),
+            unassigned_reasons: Vec::new(),
             report: Default::default(),
         };
 

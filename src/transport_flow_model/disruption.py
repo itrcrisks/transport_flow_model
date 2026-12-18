@@ -490,9 +490,9 @@ def sweep(
                 ),
                 isolated=as_float64(
                     tables["isolated_od"].select(
-                        ["origin_id", "destination_id", "flow"]
+                        ["origin_id", "destination_id", "flow", "reason"]
                     )
-                ).rename_columns(["origin_id", "destination_id", "value"]),
+                ).rename_columns(["origin_id", "destination_id", "value", "reason"]),
                 losses=as_float64(
                     tables["losses"].select(list(LOSS_COLUMNS)),
                     columns=(
@@ -656,8 +656,8 @@ def _evaluate(
         result["rerouted_flows"].select(path_columns(result["rerouted_flows"]))
     )
     isolated = as_float64(
-        result["isolated_od"].select(["origin_id", "destination_id", "flow"])
-    ).rename_columns(["origin_id", "destination_id", "value"])
+        result["isolated_od"].select(["origin_id", "destination_id", "flow", "reason"])
+    ).rename_columns(["origin_id", "destination_id", "value", "reason"])
     losses = result["losses"].select(list(LOSS_COLUMNS))
     if new_costs and not reroute_changed:
         repriced, _ = _repriced_paths(links, paths, removed, new_costs)

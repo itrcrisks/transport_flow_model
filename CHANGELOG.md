@@ -13,6 +13,12 @@ the versioning policy in the documentation).
 
 ### Added
 
+- A `reason` for each row of unassigned demand (`AssignmentResult.unassigned`)
+  and of isolated demand in disruption results: `no_path` (unreachable even
+  ignoring capacity), `capacity` (every path has a full link), `tolerance`,
+  `max_rounds` or `stopped`. A pair can have one row per reason, so "no bus
+  route at all" is told apart from "buses full".
+
 - Loads already on the network, for `"sequential"` assignment: a
   `background_flow` link column (a `flow` column, as before), or
   `assign(..., background=earlier_result)`, counts as capacity taken, and

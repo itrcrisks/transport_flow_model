@@ -60,7 +60,36 @@ pub struct AllocationOutput {
     pub od_flows: Vec<OdFlow>,
     pub network_flows: Vec<EdgeFlow>,
     pub unassigned_od: Vec<Demand>,
+    /// Why each row of `unassigned_od` could not be assigned.
+    pub unassigned_reasons: Vec<UnassignedReason>,
     pub report: AllocationReport,
+}
+
+/// Why demand was left unassigned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UnassignedReason {
+    /// No path to the destination, even ignoring capacity.
+    NoPath,
+    /// Paths exist, but every one has a full link.
+    Capacity,
+    /// A remainder within `residual_tolerance` or `min_residual_flow`.
+    Tolerance,
+    /// Still pending when `max_rounds` was reached.
+    MaxRounds,
+    /// Still pending when the progress callback stopped the allocation.
+    Stopped,
+}
+
+impl UnassignedReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoPath => "no_path",
+            Self::Capacity => "capacity",
+            Self::Tolerance => "tolerance",
+            Self::MaxRounds => "max_rounds",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +97,8 @@ pub struct DisruptionOutput {
     pub rerouted_flows: Vec<OdFlow>,
     pub network_flows: Vec<EdgeFlow>,
     pub isolated_od: Vec<Demand>,
+    /// Why each row of `isolated_od` could not be rerouted.
+    pub isolated_reasons: Vec<UnassignedReason>,
     pub losses: Vec<Loss>,
 }
 
@@ -730,6 +761,7 @@ pub fn disrupt_with_preprocessed(
             rerouted_flows: Vec::new(),
             network_flows: edge_flows_from_edges(&post_disruption_edges),
             isolated_od: Vec::new(),
+            isolated_reasons: Vec::new(),
             losses: Vec::new(),
         };
     }
@@ -764,6 +796,7 @@ pub fn disrupt_with_preprocessed(
         rerouted_flows: allocation.od_flows,
         network_flows,
         isolated_od: allocation.unassigned_od,
+        isolated_reasons: allocation.unassigned_reasons,
         losses,
     }
 }
@@ -862,6 +895,7 @@ fn allocate_unconstrained(
     AllocationOutput {
         network_flows: network_flows_from_edges_and_od_flows(edges, &od_flows),
         od_flows,
+        unassigned_reasons: vec![UnassignedReason::NoPath; unassigned_od.len()],
         unassigned_od,
         report: AllocationReport::default(),
     }
@@ -927,7 +961,7 @@ fn allocate_capacity_constrained(
         {
             for item in pending {
                 report.flow_at_max_rounds += item.demand.flow;
-                unassigned_rows.push(item.demand);
+                unassigned_rows.push((item.demand, UnassignedReason::MaxRounds));
             }
             break;
         }
@@ -983,7 +1017,9 @@ fn allocate_capacity_constrained(
         for item in pending {
             match item.path.clone() {
                 Some((edge_path, cost)) => routed.push((item, edge_path, cost)),
-                None => unassigned_rows.push(item.demand),
+                // No path with capacity left; whether there is one at all is
+                // settled below.
+                None => unassigned_rows.push((item.demand, UnassignedReason::Capacity)),
             }
         }
         if routed.is_empty() {
@@ -1062,10 +1098,13 @@ fn allocate_capacity_constrained(
                 });
             } else if residual_flow > CAPACITY_EPSILON {
                 report.flow_below_tolerance += residual_flow;
-                unassigned_rows.push(Demand {
-                    flow: residual_flow,
-                    ..item.demand
-                });
+                unassigned_rows.push((
+                    Demand {
+                        flow: residual_flow,
+                        ..item.demand
+                    },
+                    UnassignedReason::Tolerance,
+                ));
             }
         }
 
@@ -1089,13 +1128,17 @@ fn allocate_capacity_constrained(
             report.stopped = true;
             for item in next_pending {
                 report.flow_at_max_rounds += item.demand.flow;
-                unassigned_rows.push(item.demand);
+                unassigned_rows.push((item.demand, UnassignedReason::Stopped));
             }
             break;
         }
 
         if loaded_this_round <= CAPACITY_EPSILON {
-            unassigned_rows.extend(next_pending.into_iter().map(|item| item.demand));
+            unassigned_rows.extend(
+                next_pending
+                    .into_iter()
+                    .map(|item| (item.demand, UnassignedReason::Capacity)),
+            );
             break;
         }
         pending = next_pending;
@@ -1106,10 +1149,13 @@ fn allocate_capacity_constrained(
         .map(|route| route.into_od_flow(&graph))
         .collect::<Vec<_>>();
 
+    mark_unreachable(&graph, &mut unassigned_rows);
+    let (unassigned_od, unassigned_reasons) = aggregate_unassigned(unassigned_rows);
     AllocationOutput {
         network_flows: network_flows_from_edges_and_od_flows(edges, &od_flows),
         od_flows,
-        unassigned_od: aggregate_demands(&unassigned_rows),
+        unassigned_od,
+        unassigned_reasons,
         report,
     }
 }
@@ -1205,25 +1251,69 @@ fn demands_from_affected_flows(affected_flows: &[OdFlow]) -> Vec<Demand> {
     demands
 }
 
-fn aggregate_demands(demands: &[Demand]) -> Vec<Demand> {
-    if demands.is_empty() {
-        return Vec::new();
+/// Relabel as [`UnassignedReason::NoPath`] the capacity-blocked rows whose
+/// destination cannot be reached even ignoring capacity.
+fn mark_unreachable(graph: &Graph<'_>, rows: &mut [(Demand, UnassignedReason)]) {
+    let mut by_origin: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, (demand, reason)) in rows.iter().enumerate() {
+        if *reason == UnassignedReason::Capacity {
+            by_origin.entry(demand.origin).or_default().push(index);
+        }
     }
+    let groups = by_origin.into_iter().collect::<Vec<_>>();
+    let reachable = groups
+        .par_iter()
+        .map_init(
+            || SearchBuffers::new(graph.node_count()),
+            |buffers, (origin, indices)| {
+                let destinations = indices
+                    .iter()
+                    .map(|index| rows[*index].0.destination)
+                    .collect::<Vec<_>>();
+                graph.search(*origin, &destinations, None, buffers);
+                destinations
+                    .iter()
+                    .map(|destination| {
+                        *origin == *destination
+                            || buffers
+                                .best_cost
+                                .get(*destination)
+                                .is_some_and(|cost| cost.is_finite())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .collect::<Vec<_>>();
+    for ((_, indices), reachable) in groups.iter().zip(reachable) {
+        for (index, reachable) in indices.iter().zip(reachable) {
+            if !reachable {
+                rows[*index].1 = UnassignedReason::NoPath;
+            }
+        }
+    }
+}
 
-    let mut rows = demands.to_vec();
-    rows.sort_by_key(|demand| (demand.origin, demand.destination));
-
-    let mut aggregated: Vec<Demand> = Vec::new();
-    for demand in rows {
-        if let Some(last) = aggregated.last_mut() {
-            if last.origin == demand.origin && last.destination == demand.destination {
+/// Unassigned demand summed per OD pair and reason, sorted by both.
+fn aggregate_unassigned(
+    mut rows: Vec<(Demand, UnassignedReason)>,
+) -> (Vec<Demand>, Vec<UnassignedReason>) {
+    rows.sort_by_key(|(demand, reason)| (demand.origin, demand.destination, *reason));
+    let mut demands: Vec<Demand> = Vec::new();
+    let mut reasons: Vec<UnassignedReason> = Vec::new();
+    for (demand, reason) in rows {
+        if let (Some(last), Some(last_reason)) = (demands.last_mut(), reasons.last()) {
+            if last.origin == demand.origin
+                && last.destination == demand.destination
+                && *last_reason == reason
+            {
                 last.flow += demand.flow;
                 continue;
             }
         }
-        aggregated.push(demand);
+        demands.push(demand);
+        reasons.push(reason);
     }
-    aggregated
+    (demands, reasons)
 }
 
 /// Each OD pair's mean path cost per trip, weighted by the flow on each of
