@@ -51,14 +51,20 @@ def test_sequential_matches_legacy_allocate(links, od):
     pd.testing.assert_frame_equal(
         result.paths.to_pandas().assign(edge_path=lambda d: d.edge_path.map(list)),
         legacy.od_flows.to_dataframe(),
+        # The legacy classes cast whole numbers to int64; results are float64.
+        check_dtype=False,
     )
     pd.testing.assert_frame_equal(
         result.unassigned.to_pandas().rename(columns={"value": "flow"}),
         legacy.unassigned_od.to_dataframe(),
+        # The legacy classes cast whole numbers to int64; results are float64.
+        check_dtype=False,
     )
     pd.testing.assert_frame_equal(
         result.link_flows.to_pandas(),
         legacy.network_flows.to_dataframe(),
+        # The legacy classes cast whole numbers to int64; results are float64.
+        check_dtype=False,
     )
 
 
@@ -293,30 +299,13 @@ def _network_flows(flows: list[float]) -> pa.Table:
     )
 
 
-def test_link_flows_coerced_by_default(links):
-    """Integral flows are cast to int64, matching the legacy allocator."""
+def test_link_flows_are_float64_whatever_the_values(links):
+    """Whole-number flows stay float64, so the type never depends on the
+    data (m0-04, and the same for every result table)."""
     table = link_flows_table(
         pa.Table.from_pandas(links), _network_flows([1.0, 2.0, 0.0, 3.0])
     )
-    assert table["flow"].type == pa.int64()
-
-
-def test_link_flows_stay_float_when_not_coerced(links):
-    """``coerce=False`` keeps float64 even when every flow is integral.
-
-    An iterative method's first (all-or-nothing) iteration on integral
-    demand produces integral flows; later averaged iterations do not. With
-    the default coercion the output dtype would flip with the iteration
-    count, so iterative backends opt out.
-    """
-    integral = link_flows_table(
-        pa.Table.from_pandas(links), _network_flows([1.0, 2.0, 0.0, 3.0]), coerce=False
-    )
-    averaged = link_flows_table(
-        pa.Table.from_pandas(links), _network_flows([1.5, 1.5, 0.0, 3.0]), coerce=False
-    )
-    assert integral["flow"].type == pa.float64()
-    assert averaged["flow"].type == pa.float64()
+    assert table["flow"].type == pa.float64()
 
 
 def test_fractional_link_flows_stay_float_either_way(links):

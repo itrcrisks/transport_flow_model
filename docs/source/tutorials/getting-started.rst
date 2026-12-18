@@ -42,7 +42,7 @@ Sort it to find where the traffic went:
 
 >>> flows = loaded.link_flows.to_pandas()
 >>> flows.nlargest(3, "flow")[["edge_from", "edge_to", "flow"]].to_dict("records")
-[{'edge_from': 10, 'edge_to': 16, 'flow': 28200}, {'edge_from': 16, 'edge_to': 10, 'flow': 28100}, {'edge_from': 16, 'edge_to': 17, 'flow': 26700}]
+[{'edge_from': 10, 'edge_to': 16, 'flow': 28200.0}, {'edge_from': 16, 'edge_to': 10, 'flow': 28100.0}, {'edge_from': 16, 'edge_to': 17, 'flow': 26700.0}]
 
 The corridor between nodes 10 and 16 is the busiest in the network, in both
 directions.

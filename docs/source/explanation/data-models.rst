@@ -76,7 +76,7 @@ network link order and keeps the attributes you built the network with.
 
 >>> result = assign(network, demand, "sequential")
 >>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 10, 'BC': 10, 'CD': 0}
+{'AB': 10.0, 'BC': 10.0, 'CD': 0.0}
 
 ``skims`` gives the cost of reaching each destination, and ``unassigned``
 the demand that could not be routed at all — empty here, since ``C`` is

@@ -59,8 +59,6 @@ logger = logging.getLogger(__name__)
 
 #: Columns of the per-path table (``AssignmentResult.paths``).
 PATH_COLUMNS = ("origin_id", "destination_id", "flow", "edge_path", "cost")
-#: Tolerance when deciding whether a float column holds integral values.
-INTEGRAL_EPSILON = 1.0e-9
 LEGACY_MILE_TO_KM = 1.60934
 LEGACY_FUEL_PRICE_GBP_PER_LITRE = 1.4
 LEGACY_COST_EPSILON = 1.0e-6
@@ -361,8 +359,8 @@ def _assign_sequential(
         include_paths=include_paths,
     )
     report = result["report"]
-    paths = coerce_integral(result["od_flows"].select(list(PATH_COLUMNS)))
-    unassigned = coerce_integral(
+    paths = as_float64(result["od_flows"].select(list(PATH_COLUMNS)))
+    unassigned = as_float64(
         result["unassigned_od"].select(["origin_id", "destination_id", "flow"])
     ).rename_columns(["origin_id", "destination_id", "value"])
     return {
@@ -652,7 +650,7 @@ def _assign_congestion(
             ),
         }
     )
-    unassigned = coerce_integral(unassigned, columns=("value",))
+    unassigned = as_float64(unassigned, columns=("value",))
 
     skim_pairs = list(skim_totals)
     skims = pa.table(
@@ -670,10 +668,10 @@ def _assign_congestion(
             ),
         }
     )
-    skims = coerce_integral(skims, columns=("cost",))
+    skims = as_float64(skims, columns=("cost",))
 
     if path_tables:
-        paths = coerce_integral(pa.concat_tables(path_tables))
+        paths = as_float64(pa.concat_tables(path_tables))
     else:
         paths = pa.table(
             {
@@ -775,10 +773,10 @@ class _MSAContext:
             self.od, capacity_constrained=False, directed=self.directed
         )
         if self.unassigned is None:
-            self.unassigned = coerce_integral(
+            self.unassigned = as_float64(
                 result["unassigned_od"].select(["origin_id", "destination_id", "flow"])
             ).rename_columns(["origin_id", "destination_id", "value"])
-        flows = link_flows_table(self.links, result["network_flows"], coerce=False)
+        flows = link_flows_table(self.links, result["network_flows"])
         return flows["flow"].to_numpy(zero_copy_only=False).astype("float64")
 
     def skims(self, costs: np.ndarray) -> pa.Table:
@@ -987,7 +985,6 @@ def _assign_msa(
                     "flow": pa.array(flows, type=pa.float64()),
                 }
             ),
-            coerce=False,
         ),
         "skims": context.skims(context.cost_function.travel_time(flows)),
         "unassigned": context.unassigned,
@@ -1034,10 +1031,9 @@ METHODS["bfw"] = _not_implemented("bfw", "ws2-03")
 METHODS["staq"] = _not_implemented("staq", "ws2-06")
 
 
-def link_flows_table(
-    links: pa.Table, network_flows: pa.Table, *, coerce: bool = True
-) -> pa.Table:
-    """Attach per-link ``flow`` to a link table, preserving link order.
+def link_flows_table(links: pa.Table, network_flows: pa.Table) -> pa.Table:
+    """Attach per-link ``flow`` (``float64``) to a link table, preserving
+    link order.
 
     Parameters
     ----------
@@ -1046,52 +1042,34 @@ def link_flows_table(
         replaced.
     network_flows : pyarrow.Table
         Per-link flows keyed by ``edge_id``; links not present get zero.
-    coerce : bool
-        Apply :func:`coerce_integral` to the result (the default, for
-        legacy parity). **Iterative methods must pass ``coerce=False``**:
-        an all-or-nothing first iteration on integral demand produces
-        integral flows and would be cast to ``int64``, while later
-        averaged iterations produce fractional flows and stay ``float64``,
-        so the output dtype would otherwise depend on the iteration count
-        and on the input data. The core extension always emits ``flow`` as
-        ``float64``, so ``coerce=False`` is stably ``float64``.
     """
     positions = pc.index_in(links["edge_id"], network_flows["edge_id"].combine_chunks())
     flows = pc.fill_null(pc.take(network_flows["flow"], positions), 0)
     if "flow" in links.column_names:
         links = links.drop_columns(["flow"])
     table = links.append_column("flow", flows)
-    return coerce_integral(table) if coerce else table
+    return as_float64(table, ("flow",))
 
 
-def coerce_integral(
+def as_float64(
     table: pa.Table, columns: tuple[str, ...] = ("flow", "cost")
 ) -> pa.Table:
-    """Cast float columns holding only integral values to int64.
+    """Cast the named numeric columns of ``table`` to ``float64``.
 
-    Keeps result dtypes stable across methods and runs so that outputs
-    compare cleanly (matches the legacy behaviour of
-    ``transport_flow_model.model``).
+    Result tables always carry flows, costs and demand values as
+    ``float64``, whatever the values happen to be, so that their types do
+    not depend on the data (whole-number flows used to come back as
+    ``int64``).
     """
-    if table.num_rows == 0:
-        return table
     for name in columns:
         if name not in table.column_names:
             continue
         column = table[name]
-        if not pa.types.is_floating(column.type) or column.null_count:
-            continue
-        if not pc.all(pc.is_finite(column)).as_py():
-            continue
-        rounded = pc.round(column)
-        integral = pc.all(
-            pc.less_equal(pc.abs(pc.subtract(column, rounded)), INTEGRAL_EPSILON)
-        ).as_py()
-        if integral:
+        if column.type != pa.float64() and (
+            pa.types.is_integer(column.type) or pa.types.is_floating(column.type)
+        ):
             table = table.set_column(
-                table.column_names.index(name),
-                name,
-                pc.cast(rounded, pa.int64()),
+                table.column_names.index(name), name, pc.cast(column, pa.float64())
             )
     return table
 

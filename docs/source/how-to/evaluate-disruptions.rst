@@ -44,7 +44,7 @@ appears in ``isolated`` and no rerouted flow is returned.
 >>> isolated.rerouted.num_rows
 0
 >>> isolated.isolated.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 10}]
+[{'origin_id': 'A', 'destination_id': 'C', 'value': 10.0}]
 
 Rerouting to an alternative path
 --------------------------------
@@ -72,11 +72,11 @@ original path cost with the disrupted one gives the rerouting loss.
 ...     {**row, "edge_path": list(row["edge_path"])}
 ...     for row in result.rerouted.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'edge_path': ['AC'], 'cost': 5}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AC'], 'cost': 5.0}]
 >>> result.losses.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 30}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}]
 >>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 0, 'BC': 0, 'AC': 10}
+{'AB': 0.0, 'BC': 0.0, 'AC': 10.0}
 
 Unaffected flows stay on the network
 ------------------------------------
@@ -109,7 +109,7 @@ the returned link totals.
 ...     partial_network, [Scenario.remove_links("AB_fails", ["AB"])], base=base
 ... ).results[0]
 >>> partial.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 0, 'BC': 0, 'AC': 10, 'CD': 4}
+{'AB': 0.0, 'BC': 0.0, 'AC': 10.0, 'CD': 4.0}
 
 A scenario whose links carried no baseline flow at all cannot change
 anything, so it is skipped rather than evaluated, and named in ``skipped``.
@@ -154,11 +154,11 @@ room for only part of the affected flow, the residual demand is isolated.
 ...     {**row, "edge_path": list(row["edge_path"])}
 ...     for row in capacity_result.rerouted.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'edge_path': ['AD', 'DC'], 'cost': 6}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AD', 'DC'], 'cost': 6.0}]
 >>> capacity_result.isolated.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 5}]
+[{'origin_id': 'A', 'destination_id': 'C', 'value': 5.0}]
 >>> capacity_result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 0, 'BC': 0, 'AD': 10, 'DC': 10}
+{'AB': 0.0, 'BC': 0.0, 'AD': 10.0, 'DC': 10.0}
 
 Model links that cost more, not only links that fail
 ----------------------------------------------------
@@ -192,11 +192,11 @@ scenario also makes ``CD`` cost 10, so the cheapest detour is the direct link
 ... )
 >>> (result,) = results.results
 >>> result.rerouted.to_pylist()
-[{'origin_id': 'A', 'destination_id': 'D', 'flow': 10, 'edge_path': ['AD'], 'cost': 5}]
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 10.0, 'edge_path': ['AD'], 'cost': 5.0}]
 >>> result.repriced.to_pylist()
-[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3, 'edge_path': ['CD'], 'cost': 10}]
+[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'edge_path': ['CD'], 'cost': 10.0}]
 >>> result.losses.select(["origin_id", "initial_cost", "disrupted_cost", "rerouting_loss"]).to_pylist()
-[{'origin_id': 'A', 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 30}, {'origin_id': 'C', 'initial_cost': 2, 'disrupted_cost': 10, 'rerouting_loss': 24}]
+[{'origin_id': 'A', 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}, {'origin_id': 'C', 'initial_cost': 2.0, 'disrupted_cost': 10.0, 'rerouting_loss': 24.0}]
 >>> results.summary().to_pylist()
 [{'scenario_id': 'diversion', 'rerouted_flow': 10.0, 'isolated_flow': 0.0, 'rerouting_loss': 54.0, 'repriced_flow': 3.0}]
 
@@ -225,7 +225,7 @@ onto ``AC, CD``:
 ...     capacity_constrained=True,
 ... ).results
 >>> moved.rerouted.select(["origin_id", "edge_path", "cost"]).to_pylist()
-[{'origin_id': 'A', 'edge_path': ['AC', 'CD'], 'cost': 4}]
+[{'origin_id': 'A', 'edge_path': ['AC', 'CD'], 'cost': 4.0}]
 >>> moved.repriced.num_rows
 0
 

@@ -99,22 +99,16 @@ method can. Unlike backends they have no uniform constructor —
 `build_cost_function` bridges that rather than the classes pretending to a
 signature they do not share.
 
-### Link flows stay `float64` for iterative methods
+### Result tables are `float64` whatever the data
 
-`link_flows_table(links, network_flows)` applies `coerce_integral` by default,
-casting a `flow` column whose values are all integral to `int64`. That
-preserves the legacy allocator's output dtypes, which is deliberate and
-test-covered for `"sequential"`.
-
-It is wrong for an iterative method. Iteration 1 is all-or-nothing; on integral
-demand it produces integral flows, which would be cast to `int64`. From
-iteration 2 the averaged flows are fractional and stay `float64`. The output
-dtype would then depend on the iteration count and on the input data.
-
-**Iterative backends therefore call `link_flows_table(..., coerce=False)`.**
-The core extension always emits `flow` as `float64`, so opting out is stably
-`float64`.
-
+Results once cast a flow or cost column to `int64` when all its values
+happened to be whole numbers, to match the legacy allocator. That made the
+output type depend on the data: an all-or-nothing first iteration on integral
+demand gave `int64` link flows, averaged later iterations gave `float64`, and
+a path table could change type between two runs. Every result table now
+carries flows, costs and demand values as `float64` (`as_float64` in
+`assignment.py`); only the deprecated `transport_flow_model.model` classes
+keep the old casting.
 ### Reserved names are filled in, not renamed
 
 `METHODS` reserves `"fw"`, `"bfw"` and `"staq"`, registered to stubs that raise

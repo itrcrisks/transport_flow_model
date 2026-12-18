@@ -81,14 +81,20 @@ def test_disrupt_matches_legacy(links, od):
     pd.testing.assert_frame_equal(
         result.rerouted.to_pandas().assign(edge_path=lambda d: d.edge_path.map(list)),
         legacy.rerouted_flows.to_dataframe(),
+        # The legacy classes cast whole numbers to int64; results are float64.
+        check_dtype=False,
     )
     pd.testing.assert_frame_equal(
         result.isolated.to_pandas().rename(columns={"value": "flow"}),
         legacy.isolated_od.to_dataframe(),
+        # The legacy classes cast whole numbers to int64; results are float64.
+        check_dtype=False,
     )
     pd.testing.assert_frame_equal(
         result.losses.to_pandas(),
         legacy.losses.to_dataframe(),
+        # The legacy classes cast whole numbers to int64; results are float64.
+        check_dtype=False,
     )
 
 

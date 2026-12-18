@@ -47,14 +47,14 @@ indirect path.
 ...     {**row, "edge_path": list(row["edge_path"])}
 ...     for row in result.paths.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'B', 'flow': 7, 'edge_path': ['AC', 'CB'], 'cost': 8}]
+[{'origin_id': 'A', 'destination_id': 'B', 'flow': 7.0, 'edge_path': ['AC', 'CB'], 'cost': 8.0}]
 
 ``result.link_flows`` aggregates those path flows onto every link. The direct
 edge is retained with zero flow because it was unused — the table always
 covers the whole network, in network link order.
 
 >>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 0, 'AC': 7, 'CB': 7}
+{'AB': 0.0, 'AC': 7.0, 'CB': 7.0}
 
 ``result.skims`` gives the cost of reaching each destination, and all demand
 was assigned, so ``unassigned`` is empty.

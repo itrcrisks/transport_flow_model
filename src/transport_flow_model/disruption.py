@@ -38,7 +38,7 @@ from transport_flow_model.assignment import (
     PATH_COLUMNS,
     AssignmentResult,
     assign,
-    coerce_integral,
+    as_float64,
     link_flows_table,
 )
 from transport_flow_model.demand import Demand
@@ -460,15 +460,15 @@ def sweep(
     if detail:
         details = {
             scenario.id: ScenarioDetail(
-                rerouted=coerce_integral(
+                rerouted=as_float64(
                     tables["rerouted_flows"].select(list(PATH_COLUMNS))
                 ),
-                isolated=coerce_integral(
+                isolated=as_float64(
                     tables["isolated_od"].select(
                         ["origin_id", "destination_id", "flow"]
                     )
                 ).rename_columns(["origin_id", "destination_id", "value"]),
-                losses=coerce_integral(
+                losses=as_float64(
                     tables["losses"].select(list(LOSS_COLUMNS)),
                     columns=(
                         "flow",
@@ -477,7 +477,7 @@ def sweep(
                         "rerouting_loss",
                     ),
                 ),
-                repriced=coerce_integral(tables["repriced"].select(list(PATH_COLUMNS))),
+                repriced=as_float64(tables["repriced"].select(list(PATH_COLUMNS))),
                 link_flow_changes=pa.table(
                     {
                         "edge_id": edge_ids.take(
@@ -567,8 +567,8 @@ def _evaluate(
         reroute_edges=changed if reroute_changed and changed else None,
         costs=_base_costs(scenario_links).tolist() if new_costs else None,
     )
-    rerouted = coerce_integral(result["rerouted_flows"].select(list(PATH_COLUMNS)))
-    isolated = coerce_integral(
+    rerouted = as_float64(result["rerouted_flows"].select(list(PATH_COLUMNS)))
+    isolated = as_float64(
         result["isolated_od"].select(["origin_id", "destination_id", "flow"])
     ).rename_columns(["origin_id", "destination_id", "value"])
     losses = result["losses"].select(list(LOSS_COLUMNS))
@@ -578,7 +578,7 @@ def _evaluate(
         repriced, _ = paths.select(list(PATH_COLUMNS)).slice(0, 0), None
     if repriced.num_rows:
         losses = _add_repriced_losses(losses, repriced, paths)
-    losses = coerce_integral(
+    losses = as_float64(
         losses,
         columns=("flow", "initial_cost", "disrupted_cost", "rerouting_loss"),
     )
@@ -588,7 +588,7 @@ def _evaluate(
         isolated=isolated,
         link_flows=link_flows_table(scenario_links, result["network_flows"]),
         losses=losses,
-        repriced=coerce_integral(repriced),
+        repriced=as_float64(repriced),
     )
 
 

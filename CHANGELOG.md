@@ -73,6 +73,15 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- **Result tables are always `float64`.** Path, rerouted, repriced and loss
+  tables, unassigned and isolated demand, skims and link flows carry `flow`,
+  `cost` and `value` as `float64` whatever the values. They used to be cast
+  to `int64` when every value happened to be a whole number, so a column's
+  type depended on the data (the same problem m0-04 fixed for iterative link
+  flows). `link_flows_table` loses its `coerce` argument, and
+  `coerce_integral` is replaced by `as_float64`. Only the deprecated
+  `transport_flow_model.model` classes keep the old casting; the example
+  scripts keep writing whole numbers without a decimal point.
 - Allocation runs its shortest-path searches in parallel and without the
   GIL. Results do not depend on the number of threads.
 - Faster capacity-constrained allocation. A pending pair keeps last round's

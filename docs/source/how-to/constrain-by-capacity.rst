@@ -41,9 +41,9 @@ The two OD pairs below both use edge ``BC`` on their least-cost path.
 ...     {**row, "edge_path": list(row["edge_path"])}
 ...     for row in result.paths.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'edge_path': ['AB', 'BC'], 'cost': 3}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 6, 'edge_path': ['BC', 'CD'], 'cost': 3}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AB', 'BC'], 'cost': 3.0}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 6.0, 'edge_path': ['BC', 'CD'], 'cost': 3.0}]
 >>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 10, 'BC': 16, 'AC': 0, 'CD': 6, 'BD': 0}
+{'AB': 10.0, 'BC': 16.0, 'AC': 0.0, 'CD': 6.0, 'BD': 0.0}
 
 Fair bottleneck sharing
 -----------------------
@@ -86,13 +86,13 @@ receives ``5`` and leaves ``5`` unassigned.
 ...     .sort_values(["origin_id", "destination_id"])
 ...     .to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'D', 'flow': 5, 'edge_path': ['AC', 'CD'], 'cost': 2}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 5, 'edge_path': ['BC', 'CD'], 'cost': 2}]
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 5.0, 'edge_path': ['AC', 'CD'], 'cost': 2.0}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 5.0, 'edge_path': ['BC', 'CD'], 'cost': 2.0}]
 >>> constrained.unassigned.to_pandas().sort_values(
 ...     ["origin_id", "destination_id"]
 ... ).to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'D', 'value': 5}, {'origin_id': 'B', 'destination_id': 'D', 'value': 5}]
+[{'origin_id': 'A', 'destination_id': 'D', 'value': 5.0}, {'origin_id': 'B', 'destination_id': 'D', 'value': 5.0}]
 >>> constrained.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AC': 5, 'BC': 5, 'CD': 10}
+{'AC': 5.0, 'BC': 5.0, 'CD': 10.0}
 
 This is a heuristic, and an order-dependent one: demand is taken pair by
 pair, so which pair gets the last of a scarce link depends on the order the
@@ -131,7 +131,7 @@ include both the existing load and the newly assigned demand.
 ...     loaded_network, extra_demand, "sequential", capacity_constrained=True
 ... )
 >>> loaded.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
-{'AB': 10}
+{'AB': 10.0}
 
 Large runs: rounds, tolerances and threads
 ------------------------------------------

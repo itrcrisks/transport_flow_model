@@ -258,10 +258,9 @@ def _demand(siouxfalls):
 
 
 def test_link_flows_are_float64(siouxfalls, converged):
-    """SiouxFalls demand is integral, so an AON-only run would coerce to int64.
-
-    ADR-0001: an iterative method calls ``link_flows_table(..., coerce=False)``
-    so the dtype does not flip with the iteration count (m0-04).
+    """SiouxFalls demand is integral, so an all-or-nothing pass gives
+    whole-number flows; they must still be float64, so that the type does
+    not flip with the iteration count (m0-04, ADR-0001).
     """
     network, demand = siouxfalls
     assert converged.link_flows["flow"].type == pa.float64()
@@ -270,7 +269,7 @@ def test_link_flows_are_float64(siouxfalls, converged):
     # The premise: one all-or-nothing pass really does produce integral flows.
     flows = single.link_flows["flow"].to_numpy(zero_copy_only=False)
     assert np.all(flows == np.round(flows))
-    assert assign(network, demand, "sequential").link_flows["flow"].type == pa.int64()
+    assert assign(network, demand, "sequential").link_flows["flow"].type == pa.float64()
 
 
 # --- 5. provenance ----------------------------------------------------------

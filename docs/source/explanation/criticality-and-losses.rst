@@ -49,13 +49,13 @@ row per affected OD pair: the rerouted ``flow``, the cost per trip before
 the flow times their difference.
 
 >>> results.results[0].losses.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10, 'initial_cost': 2, 'disrupted_cost': 5, 'rerouting_loss': 30}, {'origin_id': 'A', 'destination_id': 'D', 'flow': 4, 'initial_cost': 3, 'disrupted_cost': 6, 'rerouting_loss': 12}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}, {'origin_id': 'A', 'destination_id': 'D', 'flow': 4.0, 'initial_cost': 3.0, 'disrupted_cost': 6.0, 'rerouting_loss': 12.0}]
 
 Losing ``CD`` affects only the pair that used it, but hurts each of its
 trips more: the detour to ``D`` costs ``9`` against a baseline of ``3``.
 
 >>> results.results[1].losses.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'D', 'flow': 4, 'initial_cost': 3, 'disrupted_cost': 9, 'rerouting_loss': 24}]
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 4.0, 'initial_cost': 3.0, 'disrupted_cost': 9.0, 'rerouting_loss': 24.0}]
 
 When capacity limits split a pair's baseline flow over several paths, its
 ``initial_cost`` is its mean baseline cost per trip, weighted by the flow on
