@@ -180,3 +180,18 @@ def test_sliver_of_capacity_fills_rather_than_stalling():
     assert _total(result["unassigned_od"], "flow") == pytest.approx(0.0, abs=1e-6)
     assert _total(result["od_flows"], "flow") == pytest.approx(200.0)
     assert len(result["report"]["rounds"]) == 2
+
+
+def test_without_paths_keeps_flows_and_skims(tight):
+    links, od = tight
+    network = Network(links)
+    demand = Demand(od.rename_columns(["origin_id", "destination_id", "value"]))
+    with_paths = assign(network, demand, capacity_constrained=True, include_paths=True)
+    without = assign(network, demand, capacity_constrained=True)
+    assert without.paths is None
+    assert with_paths.link_flows.equals(without.link_flows)
+    assert with_paths.skims.equals(without.skims)
+
+    result = _allocate(tight, include_paths=False)
+    assert pc.max(pc.list_value_length(result["od_flows"]["edge_path"])).as_py() == 0
+    assert result["network_flows"].equals(_allocate(tight)["network_flows"])

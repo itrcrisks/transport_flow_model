@@ -197,7 +197,7 @@ class AssignmentResult:
       only populated when ``assign(..., include_paths=True)``.
     - ``rounds``: for capacity-constrained ``"sequential"`` assignment, one
       row per loading round (``round``, ``origins_searched``,
-      ``pairs_pending``, ``flow_pending``, ``flow_loaded``,
+      ``pairs_routed``, ``pairs_pending``, ``flow_pending``, ``flow_loaded``,
       ``links_saturated``, ``seconds``); ``None`` for other methods.
 
     ``report`` holds method-specific totals; for ``"sequential"``, the flow
@@ -358,6 +358,7 @@ def _assign_sequential(
         min_residual_flow=min_residual_flow,
         threads=threads,
         progress=progress or _log_round,
+        include_paths=include_paths,
     )
     report = result["report"]
     paths = coerce_integral(result["od_flows"].select(list(PATH_COLUMNS)))
@@ -380,6 +381,7 @@ def _assign_sequential(
 ROUND_COLUMNS = (
     "round",
     "origins_searched",
+    "pairs_routed",
     "pairs_pending",
     "flow_pending",
     "flow_loaded",
@@ -404,11 +406,12 @@ def _rounds_table(rounds: list[dict[str, Any]]) -> pa.Table:
 
 def _log_round(stats: dict[str, Any]) -> None:
     logger.info(
-        "round %d: %d pairs (%.6g flow) pending from %d origins; "
+        "round %d: %d pairs (%.6g flow) pending; %d rerouted from %d origins; "
         "loaded %.6g; %d links saturated; %.2f s",
         stats["round"],
         stats["pairs_pending"],
         stats["flow_pending"],
+        stats["pairs_routed"],
         stats["origins_searched"],
         stats["flow_loaded"],
         stats["links_saturated"],

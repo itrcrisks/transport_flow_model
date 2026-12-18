@@ -52,7 +52,8 @@ impl PyPreparedNetwork {
     /// `progress`, if given, is called with a dict of round statistics after
     /// each round of capacity-constrained allocation. Ctrl-C, or an exception
     /// raised by `progress`, stops the allocation after the current round
-    /// and is raised here.
+    /// and is raised here. Without `include_paths`, `od_flows` has empty
+    /// `edge_path` lists.
     #[pyo3(signature = (
         od,
         capacity_constrained,
@@ -62,6 +63,7 @@ impl PyPreparedNetwork {
         min_residual_flow=0.0,
         threads=None,
         progress=None,
+        include_paths=true,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn allocate<'py>(
@@ -75,6 +77,7 @@ impl PyPreparedNetwork {
         min_residual_flow: f64,
         threads: Option<usize>,
         progress: Option<Py<PyAny>>,
+        include_paths: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if !(0.0..1.0).contains(&residual_tolerance) {
             return Err(PyValueError::new_err(format!(
@@ -94,6 +97,7 @@ impl PyPreparedNetwork {
             residual_tolerance,
             min_residual_flow,
             threads,
+            reroute_all: false,
         };
 
         // The first error from the progress callback (or a pending signal),
@@ -126,7 +130,7 @@ impl PyPreparedNetwork {
             .scoped(|network| {
                 let demands = arrow_ffi::prepare_demands_ffi(od, network)?;
                 let edges = &network.edges;
-                let output = py.detach(|| {
+                let mut output = py.detach(|| {
                     core::allocate_with_options(
                         edges,
                         &demands.demands,
@@ -136,6 +140,13 @@ impl PyPreparedNetwork {
                         Some(&on_round),
                     )
                 });
+                if !include_paths {
+                    // Link flows are already summed; the per-pair path lists
+                    // are often the bulk of the output.
+                    for flow in &mut output.od_flows {
+                        flow.edge_path = Vec::new();
+                    }
+                }
                 let (od_flows, network_flows, unassigned_od) =
                     arrow_ffi::allocation_to_ffi(py, &output, network)?;
                 Ok((od_flows, network_flows, unassigned_od, output.report))
@@ -265,6 +276,7 @@ fn round_stats_dict<'py>(
     let dict = PyDict::new(py);
     dict.set_item("round", stats.round)?;
     dict.set_item("origins_searched", stats.origins_searched)?;
+    dict.set_item("pairs_routed", stats.pairs_routed)?;
     dict.set_item("pairs_pending", stats.pairs_pending)?;
     dict.set_item("flow_pending", stats.flow_pending)?;
     dict.set_item("flow_loaded", stats.flow_loaded)?;
@@ -308,6 +320,7 @@ fn allocate_ffi<'py>(
         0.0,
         None,
         None,
+        true,
     )
 }
 

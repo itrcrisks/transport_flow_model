@@ -110,17 +110,48 @@ struct AdjacentEdge {
     order: usize,
 }
 
-#[derive(Debug)]
-struct ShortestPathTree {
-    origin: usize,
-    best_cost: Vec<f64>,
-    prev_edge: Vec<Option<usize>>,
-}
-
+/// A graph in compressed sparse row form: the arcs leaving node `n` are
+/// `arcs[first_out[n]..first_out[n + 1]]`, in the order their edges appear in
+/// the input. One contiguous array keeps a search's memory reads together.
 #[derive(Debug)]
 struct Graph<'a> {
     edges: &'a [Edge],
-    adjacency: Vec<Vec<AdjacentEdge>>,
+    first_out: Vec<usize>,
+    arcs: Vec<AdjacentEdge>,
+}
+
+/// Working memory for one shortest-path search, reused across searches.
+///
+/// A search only resets the nodes it touched, so reusing the buffers costs
+/// time in proportion to the search, not to the size of the graph.
+struct SearchBuffers {
+    best_cost: Vec<f64>,
+    prev_edge: Vec<Option<usize>>,
+    /// Nodes whose `best_cost` this search has set.
+    touched: Vec<usize>,
+    /// Destinations this search must still settle.
+    is_target: Vec<bool>,
+    heap: BinaryHeap<QueueState>,
+}
+
+impl SearchBuffers {
+    fn new(node_count: usize) -> Self {
+        Self {
+            best_cost: vec![f64::INFINITY; node_count],
+            prev_edge: vec![None; node_count],
+            touched: Vec::new(),
+            is_target: vec![false; node_count],
+            heap: BinaryHeap::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        for node in self.touched.drain(..) {
+            self.best_cost[node] = f64::INFINITY;
+            self.prev_edge[node] = None;
+        }
+        self.heap.clear();
+    }
 }
 
 impl<'a> Graph<'a> {
@@ -130,35 +161,85 @@ impl<'a> Graph<'a> {
 
     fn new_with_filter(edges: &'a [Edge], directed: bool, edge_allowed: Option<&[bool]>) -> Self {
         let node_count = max_node_id(edges).map_or(0, |node_id| node_id + 1);
-        let mut adjacency = vec![Vec::new(); node_count];
-        let mut sequence = 0usize;
+        let allowed = |edge_index: usize| {
+            edge_allowed.is_none_or(|allowed| allowed.get(edge_index).copied().unwrap_or(true))
+        };
 
+        // Count the arcs leaving each node, then place them, so each node's
+        // arcs keep the order of their edges in the input.
+        let mut first_out = vec![0usize; node_count + 1];
         for (edge_index, edge) in edges.iter().enumerate() {
-            if edge_allowed.is_some_and(|allowed| !allowed.get(edge_index).copied().unwrap_or(true))
-            {
+            if !allowed(edge_index) {
                 continue;
             }
-
-            adjacency[edge.from].push(AdjacentEdge {
-                next_node: edge.to,
-                edge_index,
-                edge_cost: edge.cost,
-                order: sequence,
-            });
-            sequence += 1;
-
+            first_out[edge.from + 1] += 1;
             if !directed {
-                adjacency[edge.to].push(AdjacentEdge {
-                    next_node: edge.from,
+                first_out[edge.to + 1] += 1;
+            }
+        }
+        for node in 0..node_count {
+            first_out[node + 1] += first_out[node];
+        }
+        let placeholder = AdjacentEdge {
+            next_node: 0,
+            edge_index: 0,
+            edge_cost: 0.0,
+            order: 0,
+        };
+        let mut arcs = vec![placeholder; first_out[node_count]];
+        let mut next_slot = first_out.clone();
+        let mut sequence = 0usize;
+        let mut place = |from: usize, arc: AdjacentEdge| {
+            arcs[next_slot[from]] = arc;
+            next_slot[from] += 1;
+        };
+        for (edge_index, edge) in edges.iter().enumerate() {
+            if !allowed(edge_index) {
+                continue;
+            }
+            place(
+                edge.from,
+                AdjacentEdge {
+                    next_node: edge.to,
                     edge_index,
                     edge_cost: edge.cost,
                     order: sequence,
-                });
+                },
+            );
+            sequence += 1;
+            if !directed {
+                place(
+                    edge.to,
+                    AdjacentEdge {
+                        next_node: edge.from,
+                        edge_index,
+                        edge_cost: edge.cost,
+                        order: sequence,
+                    },
+                );
                 sequence += 1;
             }
         }
 
-        Self { edges, adjacency }
+        Self {
+            edges,
+            first_out,
+            arcs,
+        }
+    }
+
+    /// Which arcs, in adjacency order, are on links with residual capacity
+    /// left. A search reads this in the order it visits arcs, rather than
+    /// looking up each arc's link capacity at scattered positions.
+    fn open_arcs(&self, residual_capacity: &[f64]) -> Vec<bool> {
+        self.arcs
+            .iter()
+            .map(|arc| residual_capacity[arc.edge_index] > CAPACITY_EPSILON)
+            .collect()
+    }
+
+    fn node_count(&self) -> usize {
+        self.first_out.len() - 1
     }
 
     fn shortest_path(
@@ -170,120 +251,109 @@ impl<'a> Graph<'a> {
         if origin == destination {
             return Some((Vec::new(), 0.0));
         }
-        if origin >= self.adjacency.len() || destination >= self.adjacency.len() {
+        if origin >= self.node_count() || destination >= self.node_count() {
             return None;
         }
-
-        let mut heap = BinaryHeap::from([QueueState {
-            cost: 0.0,
-            order: 0,
-            node: origin,
-        }]);
-        let mut best_cost = vec![f64::INFINITY; self.adjacency.len()];
-        let mut prev_edge = vec![None; self.adjacency.len()];
-        best_cost[origin] = 0.0;
-        let mut counter = 1usize;
-
-        while let Some(state) = heap.pop() {
-            if state.node == destination {
-                return Some((
-                    self.reconstruct_path(&prev_edge, origin, destination),
-                    state.cost,
-                ));
-            }
-
-            if state.cost > best_cost[state.node] + CAPACITY_EPSILON {
-                continue;
-            }
-
-            for adjacent in &self.adjacency[state.node] {
-                if residual_capacity
-                    .is_some_and(|capacity| capacity[adjacent.edge_index] <= CAPACITY_EPSILON)
-                {
-                    continue;
-                }
-
-                let next_cost = state.cost + adjacent.edge_cost;
-                if next_cost + CAPACITY_EPSILON < best_cost[adjacent.next_node] {
-                    best_cost[adjacent.next_node] = next_cost;
-                    prev_edge[adjacent.next_node] = Some(adjacent.edge_index);
-                    heap.push(QueueState {
-                        cost: next_cost,
-                        order: adjacent.order + counter,
-                        node: adjacent.next_node,
-                    });
-                    counter += 1;
-                }
-            }
-        }
-
-        None
-    }
-
-    fn single_source_shortest_path_tree(
-        &self,
-        origin: usize,
-        residual_capacity: Option<&[f64]>,
-    ) -> Option<ShortestPathTree> {
-        if origin >= self.adjacency.len() {
-            return None;
-        }
-
-        let mut heap = BinaryHeap::from([QueueState {
-            cost: 0.0,
-            order: 0,
-            node: origin,
-        }]);
-        let mut best_cost = vec![f64::INFINITY; self.adjacency.len()];
-        let mut prev_edge = vec![None; self.adjacency.len()];
-        best_cost[origin] = 0.0;
-        let mut counter = 1usize;
-
-        while let Some(state) = heap.pop() {
-            if state.cost > best_cost[state.node] + CAPACITY_EPSILON {
-                continue;
-            }
-
-            for adjacent in &self.adjacency[state.node] {
-                if residual_capacity
-                    .is_some_and(|capacity| capacity[adjacent.edge_index] <= CAPACITY_EPSILON)
-                {
-                    continue;
-                }
-
-                let next_cost = state.cost + adjacent.edge_cost;
-                if next_cost + CAPACITY_EPSILON < best_cost[adjacent.next_node] {
-                    best_cost[adjacent.next_node] = next_cost;
-                    prev_edge[adjacent.next_node] = Some(adjacent.edge_index);
-                    heap.push(QueueState {
-                        cost: next_cost,
-                        order: adjacent.order + counter,
-                        node: adjacent.next_node,
-                    });
-                    counter += 1;
-                }
-            }
-        }
-
-        Some(ShortestPathTree {
-            origin,
-            best_cost,
-            prev_edge,
+        let mut buffers = SearchBuffers::new(self.node_count());
+        let open_arcs = residual_capacity.map(|capacity| self.open_arcs(capacity));
+        self.search(origin, &[destination], open_arcs.as_deref(), &mut buffers);
+        let cost = buffers.best_cost[destination];
+        cost.is_finite().then(|| {
+            (
+                self.reconstruct_path(&buffers.prev_edge, origin, destination),
+                cost,
+            )
         })
     }
 
-    fn path_from_tree(
+    /// Dijkstra's search from `origin` into `buffers`, over the arcs marked
+    /// open in `open_arcs` (see [`Self::open_arcs`]), or all arcs.
+    ///
+    /// With `targets`, the search stops once every target is settled; the
+    /// costs and predecessors of the targets, and of the nodes on their
+    /// paths, are then final. With no targets it settles every reachable
+    /// node. Ties break by the order of the links in the input, so a search
+    /// finds the same paths whether or not it stops early.
+    fn search(
         &self,
-        tree: &ShortestPathTree,
-        destination: usize,
-    ) -> Option<(Vec<usize>, f64)> {
-        if destination >= tree.best_cost.len() || !tree.best_cost[destination].is_finite() {
-            return None;
+        origin: usize,
+        targets: &[usize],
+        open_arcs: Option<&[bool]>,
+        buffers: &mut SearchBuffers,
+    ) {
+        buffers.reset();
+        let node_count = self.node_count();
+        if origin >= node_count {
+            return;
         }
-        Some((
-            self.reconstruct_path(&tree.prev_edge, tree.origin, destination),
-            tree.best_cost[destination],
-        ))
+        let mut remaining = 0usize;
+        for target in targets {
+            if *target < node_count && !buffers.is_target[*target] {
+                buffers.is_target[*target] = true;
+                remaining += 1;
+            }
+        }
+        let stop_early = !targets.is_empty();
+
+        buffers.best_cost[origin] = 0.0;
+        buffers.touched.push(origin);
+        buffers.heap.push(QueueState {
+            cost: 0.0,
+            order: 0,
+            node: origin,
+        });
+        let mut counter = 1usize;
+
+        while let Some(state) = buffers.heap.pop() {
+            if state.cost > buffers.best_cost[state.node] + CAPACITY_EPSILON {
+                continue;
+            }
+            if buffers.is_target[state.node] {
+                buffers.is_target[state.node] = false;
+                remaining -= 1;
+                if stop_early && remaining == 0 {
+                    break;
+                }
+            }
+
+            let arcs = self.first_out[state.node]..self.first_out[state.node + 1];
+            for (arc, adjacent) in arcs.clone().zip(&self.arcs[arcs]) {
+                if open_arcs.is_some_and(|open| !open[arc]) {
+                    continue;
+                }
+
+                let next_cost = state.cost + adjacent.edge_cost;
+                let next = adjacent.next_node;
+                if next_cost + CAPACITY_EPSILON < buffers.best_cost[next] {
+                    if buffers.best_cost[next].is_infinite() {
+                        buffers.touched.push(next);
+                    }
+                    buffers.best_cost[next] = next_cost;
+                    buffers.prev_edge[next] = Some(adjacent.edge_index);
+                    buffers.heap.push(QueueState {
+                        cost: next_cost,
+                        order: adjacent.order + counter,
+                        node: next,
+                    });
+                    counter += 1;
+                }
+            }
+        }
+
+        // Targets left unsettled are unreachable; clear their marks for the
+        // next search.
+        for target in targets {
+            if *target < node_count {
+                buffers.is_target[*target] = false;
+            }
+        }
+    }
+
+    /// Least cost from `origin` to every node (infinite where unreachable).
+    fn costs_from(&self, origin: usize) -> Vec<f64> {
+        let mut buffers = SearchBuffers::new(self.node_count());
+        self.search(origin, &[], None, &mut buffers);
+        buffers.best_cost
     }
 
     fn reconstruct_path(
@@ -363,45 +433,56 @@ pub fn shortest_path(
 /// Return (node_id, cost) for every node reachable from `origin`.
 pub fn shortest_paths_from(edges: &[Edge], origin: usize, directed: bool) -> Vec<(usize, f64)> {
     let graph = Graph::new(edges, directed);
-    let Some(tree) = graph.single_source_shortest_path_tree(origin, None) else {
+    if origin >= graph.node_count() {
         return Vec::new();
-    };
-    tree.best_cost
-        .iter()
+    }
+    graph
+        .costs_from(origin)
+        .into_iter()
         .enumerate()
         .filter(|(_, cost)| cost.is_finite())
-        .map(|(node_id, &cost)| (node_id, cost))
         .collect()
 }
 
 /// Least-cost travel time for each `(origin, destination)` pair.
 ///
-/// One shortest-path tree per distinct origin, so a caller asking for many
-/// pairs pays for one search per origin rather than one per pair. Results are
-/// in input order; `None` where the destination cannot be reached.
+/// One search per distinct origin, stopping once that origin's destinations
+/// are settled, with origins searched in parallel. Results are in input
+/// order; `None` where the destination cannot be reached.
 pub fn skim(edges: &[Edge], pairs: &[(usize, usize)], directed: bool) -> Vec<Option<f64>> {
     let graph = Graph::new(edges, directed);
-    let mut costs = vec![None; pairs.len()];
-
     let mut rows_by_origin: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (row, (origin, _)) in pairs.iter().enumerate() {
         rows_by_origin.entry(*origin).or_default().push(row);
     }
+    let groups = rows_by_origin.into_iter().collect::<Vec<_>>();
+    let found = groups
+        .par_iter()
+        .map_init(
+            || SearchBuffers::new(graph.node_count()),
+            |buffers, (origin, rows)| {
+                let destinations = rows.iter().map(|row| pairs[*row].1).collect::<Vec<_>>();
+                graph.search(*origin, &destinations, None, buffers);
+                destinations
+                    .iter()
+                    .map(|destination| {
+                        buffers
+                            .best_cost
+                            .get(*destination)
+                            .copied()
+                            .filter(|cost| cost.is_finite())
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .collect::<Vec<_>>();
 
-    for (origin, rows) in rows_by_origin {
-        let Some(tree) = graph.single_source_shortest_path_tree(origin, None) else {
-            continue;
-        };
-        for row in rows {
-            let destination = pairs[row].1;
-            if let Some(cost) = tree.best_cost.get(destination) {
-                if cost.is_finite() {
-                    costs[row] = Some(*cost);
-                }
-            }
+    let mut costs = vec![None; pairs.len()];
+    for ((_, rows), row_costs) in groups.iter().zip(found) {
+        for (row, cost) in rows.iter().zip(row_costs) {
+            costs[*row] = cost;
         }
     }
-
     costs
 }
 
@@ -421,6 +502,11 @@ pub struct AllocationOptions {
     /// Threads for the shortest-path searches. `None` uses one per core.
     /// Results do not depend on the number of threads.
     pub threads: Option<usize>,
+    /// Route every pending pair afresh in every round, rather than only
+    /// those whose path from the last round has lost a link. The results are
+    /// the same up to ties between equal-cost paths; this is for checking
+    /// that, and for comparing run times.
+    pub reroute_all: bool,
 }
 
 impl Default for AllocationOptions {
@@ -430,6 +516,7 @@ impl Default for AllocationOptions {
             residual_tolerance: 0.0,
             min_residual_flow: 0.0,
             threads: None,
+            reroute_all: false,
         }
     }
 }
@@ -439,8 +526,12 @@ impl Default for AllocationOptions {
 pub struct RoundStats {
     /// Round number, from 1.
     pub round: usize,
-    /// Origins searched from in this round.
+    /// Origins searched from in this round: those with a pending pair that
+    /// has no path yet, or whose path from the last round has lost a link.
     pub origins_searched: usize,
+    /// Pending pairs routed afresh in this round; the others kept their path
+    /// from the last round.
+    pub pairs_routed: usize,
     /// OD pairs with demand still to load at the start of the round.
     pub pairs_pending: usize,
     /// Demand still to load at the start of the round.
@@ -705,28 +796,30 @@ fn group_by_origin<T>(items: Vec<T>, origin: impl Fn(&T) -> usize) -> Vec<(usize
 /// `None` where the destination cannot be reached.
 type SharedPath = Option<(Arc<Vec<usize>>, f64)>;
 
-/// Least-cost paths from one origin to each of its demands' destinations,
-/// with one shortest-path tree for the origin. Returns, in input order, the
-/// path and cost for each demand, or `None` where the destination cannot be
-/// reached. Demands to the same destination share one path.
+/// Least-cost paths from one origin to each of `destinations`, from one
+/// search that stops once every destination is settled. Returns, in input
+/// order, the path and cost for each destination, or `None` where it cannot
+/// be reached. Repeated destinations share one path.
 fn paths_from_origin(
     graph: &Graph<'_>,
     origin: usize,
-    destinations: impl Iterator<Item = usize>,
-    residual_capacity: Option<&[f64]>,
+    destinations: &[usize],
+    open_arcs: Option<&[bool]>,
+    buffers: &mut SearchBuffers,
 ) -> Vec<SharedPath> {
-    let Some(tree) = graph.single_source_shortest_path_tree(origin, residual_capacity) else {
-        return destinations.map(|_| None).collect();
-    };
+    graph.search(origin, destinations, open_arcs, buffers);
     let mut cache: HashMap<usize, SharedPath> = HashMap::new();
     destinations
-        .map(|destination| {
+        .iter()
+        .map(|&destination| {
             cache
                 .entry(destination)
                 .or_insert_with(|| {
-                    graph
-                        .path_from_tree(&tree, destination)
-                        .map(|(path, cost)| (Arc::new(path), cost))
+                    let cost = *buffers.best_cost.get(destination)?;
+                    cost.is_finite().then(|| {
+                        let path = graph.reconstruct_path(&buffers.prev_edge, origin, destination);
+                        (Arc::new(path), cost)
+                    })
                 })
                 .clone()
         })
@@ -746,29 +839,31 @@ fn allocate_unconstrained(
     // the output does not depend on the number of threads.
     let per_origin = groups
         .par_iter()
-        .map(|(origin, origin_demands)| {
-            let paths = paths_from_origin(
-                &graph,
-                *origin,
-                origin_demands.iter().map(|demand| demand.destination),
-                None,
-            );
-            let mut od_flows = Vec::new();
-            let mut unassigned = Vec::new();
-            for (demand, path) in origin_demands.iter().zip(paths) {
-                match path {
-                    Some((edge_path, cost)) => od_flows.push(OdFlow {
-                        origin: demand.origin,
-                        destination: demand.destination,
-                        flow: demand.flow,
-                        edge_path: graph.edge_path_ids(&edge_path),
-                        cost,
-                    }),
-                    None => unassigned.push((*demand).clone()),
+        .map_init(
+            || SearchBuffers::new(graph.node_count()),
+            |buffers, (origin, origin_demands)| {
+                let destinations = origin_demands
+                    .iter()
+                    .map(|demand| demand.destination)
+                    .collect::<Vec<_>>();
+                let paths = paths_from_origin(&graph, *origin, &destinations, None, buffers);
+                let mut od_flows = Vec::new();
+                let mut unassigned = Vec::new();
+                for (demand, path) in origin_demands.iter().zip(paths) {
+                    match path {
+                        Some((edge_path, cost)) => od_flows.push(OdFlow {
+                            origin: demand.origin,
+                            destination: demand.destination,
+                            flow: demand.flow,
+                            edge_path: graph.edge_path_ids(&edge_path),
+                            cost,
+                        }),
+                        None => unassigned.push((*demand).clone()),
+                    }
                 }
-            }
-            (od_flows, unassigned)
-        })
+                (od_flows, unassigned)
+            },
+        )
         .collect::<Vec<_>>();
 
     let mut od_flows = Vec::new();
@@ -793,6 +888,11 @@ struct Pending {
     /// The pair's demand before any of it was loaded, for the relative
     /// tolerance.
     original: f64,
+    /// The path the pair was routed on last round, if any. It is still a
+    /// least-cost path while none of its links has filled: filling a link
+    /// takes it out of the search, which cannot make any other path
+    /// cheaper.
+    path: SharedPath,
 }
 
 /// Rounds of shortest-path loading against residual capacity.
@@ -818,6 +918,7 @@ fn allocate_capacity_constrained(
         .map(|demand| Pending {
             demand: demand.clone(),
             original: demand.flow,
+            path: None,
         })
         .collect::<Vec<_>>();
     let carry_threshold = |original: f64| {
@@ -852,25 +953,47 @@ fn allocate_capacity_constrained(
             ..RoundStats::default()
         };
 
-        let groups = group_by_origin(pending, |item| item.demand.origin);
-        stats.origins_searched = groups.len();
-        let capacity = &residual_capacity;
-        let per_origin = groups
-            .into_par_iter()
-            .map(|(origin, items)| {
-                let paths = paths_from_origin(
-                    &graph,
-                    origin,
-                    items.iter().map(|item| item.demand.destination),
-                    Some(capacity),
-                );
-                items.into_iter().zip(paths).collect::<Vec<_>>()
-            })
+        // A pair keeps last round's path while none of its links has
+        // filled; the rest are routed afresh, with one search per origin.
+        let mut to_search: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (index, item) in pending.iter().enumerate() {
+            let path_lost_a_link = match &item.path {
+                Some((path, _)) => path
+                    .iter()
+                    .any(|edge_index| residual_capacity[*edge_index] <= CAPACITY_EPSILON),
+                None => true,
+            };
+            if path_lost_a_link || options.reroute_all {
+                to_search.entry(item.demand.origin).or_default().push(index);
+            }
+        }
+        stats.origins_searched = to_search.len();
+        stats.pairs_routed = to_search.values().map(Vec::len).sum();
+        let groups = to_search.into_iter().collect::<Vec<_>>();
+        let open_arcs = graph.open_arcs(&residual_capacity);
+        let pending_ref = &pending;
+        let found = groups
+            .par_iter()
+            .map_init(
+                || SearchBuffers::new(graph.node_count()),
+                |buffers, (origin, indices)| {
+                    let destinations = indices
+                        .iter()
+                        .map(|index| pending_ref[*index].demand.destination)
+                        .collect::<Vec<_>>();
+                    paths_from_origin(&graph, *origin, &destinations, Some(&open_arcs), buffers)
+                },
+            )
             .collect::<Vec<_>>();
+        for ((_, indices), paths) in groups.iter().zip(found) {
+            for (index, path) in indices.iter().zip(paths) {
+                pending[*index].path = path;
+            }
+        }
 
         let mut routed = Vec::new();
-        for (item, path) in per_origin.into_iter().flatten() {
-            match path {
+        for item in pending {
+            match item.path.clone() {
                 Some((edge_path, cost)) => routed.push((item, edge_path, cost)),
                 None => unassigned_rows.push(item.demand),
             }
@@ -947,6 +1070,7 @@ fn allocate_capacity_constrained(
                         ..item.demand
                     },
                     original: item.original,
+                    path: Some((edge_path, cost)),
                 });
             } else if residual_flow > CAPACITY_EPSILON {
                 report.flow_below_tolerance += residual_flow;
@@ -1396,5 +1520,136 @@ mod tests {
 
         assert!(result.rerouted_flows.is_empty());
         assert_eq!(result.isolated_od[0].flow, 10.0);
+    }
+
+    /// A grid with distinct pseudo-random costs (so no two paths tie) and
+    /// tight capacities, and demand between random nodes.
+    fn tight_grid(size: usize) -> (Vec<Edge>, Vec<Demand>) {
+        let mut state = 12345u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut edges = Vec::new();
+        let mut add = |from: usize, to: usize, next: &mut dyn FnMut() -> f64| {
+            let id = edges.len();
+            edges.push(edge(from, to, id, 1.0 + next(), Some(5.0 + 20.0 * next())));
+        };
+        for row in 0..size {
+            for column in 0..size {
+                let node = row * size + column;
+                if column + 1 < size {
+                    add(node, node + 1, &mut next);
+                    add(node + 1, node, &mut next);
+                }
+                if row + 1 < size {
+                    add(node, node + size, &mut next);
+                    add(node + size, node, &mut next);
+                }
+            }
+        }
+        let nodes = size * size;
+        let mut demands = Vec::new();
+        for _ in 0..300 {
+            let origin = (next() * nodes as f64) as usize;
+            let destination = (next() * nodes as f64) as usize;
+            if origin != destination {
+                demands.push(Demand {
+                    origin,
+                    destination,
+                    flow: 1.0 + 4.0 * next(),
+                });
+            }
+        }
+        (edges, demands)
+    }
+
+    fn flows_by_link(output: &AllocationOutput) -> Vec<f64> {
+        output.network_flows.iter().map(|flow| flow.flow).collect()
+    }
+
+    #[test]
+    fn reusing_paths_matches_rerouting_every_pair() {
+        let (edges, demands) = tight_grid(15);
+        let reuse = allocate_with_options(
+            &edges,
+            &demands,
+            true,
+            true,
+            &AllocationOptions::default(),
+            None,
+        );
+        let reroute_all = allocate_with_options(
+            &edges,
+            &demands,
+            true,
+            true,
+            &AllocationOptions {
+                reroute_all: true,
+                ..AllocationOptions::default()
+            },
+            None,
+        );
+        assert!(reuse.report.rounds.len() > 5);
+        assert_eq!(reuse.report.rounds.len(), reroute_all.report.rounds.len());
+        // Later rounds reroute only some of the pending pairs.
+        assert!(reuse
+            .report
+            .rounds
+            .iter()
+            .skip(1)
+            .any(|round| round.pairs_routed < round.pairs_pending));
+        for (a, b) in flows_by_link(&reuse)
+            .iter()
+            .zip(flows_by_link(&reroute_all))
+        {
+            assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        }
+        let unassigned = |output: &AllocationOutput| -> f64 {
+            output.unassigned_od.iter().map(|demand| demand.flow).sum()
+        };
+        assert!((unassigned(&reuse) - unassigned(&reroute_all)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn allocation_does_not_depend_on_threads() {
+        let (edges, demands) = tight_grid(15);
+        let run = |threads| {
+            allocate_with_options(
+                &edges,
+                &demands,
+                true,
+                true,
+                &AllocationOptions {
+                    threads: Some(threads),
+                    ..AllocationOptions::default()
+                },
+                None,
+            )
+        };
+        let one = run(1);
+        let three = run(3);
+        assert_eq!(one.od_flows, three.od_flows);
+        assert_eq!(one.network_flows, three.network_flows);
+        assert_eq!(one.unassigned_od, three.unassigned_od);
+    }
+
+    #[test]
+    fn early_stopping_search_matches_full_search() {
+        let (edges, _) = tight_grid(12);
+        let graph = Graph::new(&edges, true);
+        let full = graph.costs_from(5);
+        let mut buffers = SearchBuffers::new(graph.node_count());
+        for targets in [vec![6], vec![143, 7, 70], vec![5]] {
+            graph.search(5, &targets, None, &mut buffers);
+            for target in &targets {
+                assert_eq!(buffers.best_cost[*target], full[*target]);
+                let path = graph.reconstruct_path(&buffers.prev_edge, 5, *target);
+                let cost: f64 = path.iter().map(|index| edges[*index].cost).sum();
+                assert!((cost - full[*target]).abs() < 1e-9);
+            }
+        }
     }
 }

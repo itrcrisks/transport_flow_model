@@ -65,6 +65,16 @@ the versioning policy in the documentation).
 
 - Allocation runs its shortest-path searches in parallel and without the
   GIL. Results do not depend on the number of threads.
+- Faster capacity-constrained allocation. A pending pair keeps last round's
+  path unless one of its links has filled (filling a link cannot make
+  another path cheaper), so each round searches only from origins with a
+  pair to reroute. Each search stops once its destinations are settled and
+  reuses its working memory. Results are unchanged except where equal-cost
+  paths tie. Round statistics gain `pairs_routed`. `core.skim` also stops
+  early and runs in parallel.
+- `core.allocate(..., include_paths=False)`, used by `assign` when
+  `include_paths` is false, returns `od_flows` with empty `edge_path` lists,
+  avoiding the cost of writing them.
 - Capacity-constrained allocation returns one path row per OD pair and path:
   a pair loaded on the same path in several rounds is one row, not one per
   round. Disruption losses, which add up path costs per pair, change where a

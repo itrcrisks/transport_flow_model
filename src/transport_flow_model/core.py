@@ -88,6 +88,7 @@ class PreparedNetwork:
         min_residual_flow: float = 0.0,
         threads: int | None = None,
         progress: Callable[[dict[str, Any]], object] | None = None,
+        include_paths: bool = True,
     ) -> dict[str, Any]:
         """Allocate OD demand; see :func:`allocate`."""
         result = self._inner.allocate(
@@ -99,6 +100,7 @@ class PreparedNetwork:
             min_residual_flow,
             threads,
             progress,
+            include_paths,
         )
         report = result.pop("report")
         tables = {name: _from_ffi_stream(payload) for name, payload in result.items()}
@@ -190,6 +192,7 @@ def allocate(
     min_residual_flow: float = 0.0,
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
+    include_paths: bool = True,
 ) -> dict[str, Any]:
     """Allocate OD demand to least-cost paths.
 
@@ -210,9 +213,14 @@ def allocate(
     ``threads`` sets the threads for the shortest-path searches (default:
     one per core); results do not depend on it. ``progress`` is called with
     a dict of round statistics after each round (``round``,
-    ``origins_searched``, ``pairs_pending``, ``flow_pending``,
+    ``origins_searched``, ``pairs_routed``, ``pairs_pending``, ``flow_pending``,
     ``flow_loaded``, ``links_saturated``, ``seconds``). An exception it
     raises, or Ctrl-C, stops the allocation after the round and is raised.
+
+    Without ``include_paths``, ``od_flows`` keeps one row per OD pair and
+    path, with its flow and cost, but with empty ``edge_path`` lists: the
+    path lists are often most of the output, and not needed for link flows
+    or skims.
 
     ``report`` holds ``rounds`` (the list of those dicts), and the flow
     unassigned because of the tolerances (``flow_below_tolerance``) or
@@ -227,6 +235,7 @@ def allocate(
         min_residual_flow=min_residual_flow,
         threads=threads,
         progress=progress,
+        include_paths=include_paths,
     )
 
 

@@ -165,8 +165,18 @@ Three options bound the rounds. Demand they leave out is reported in
   from a gravity or radiation model on fine zones, otherwise keeps tiny
   remainders in play for many rounds.
 
-The shortest-path searches in a round run in parallel, one thread per core
-by default; ``threads`` sets the number. Results do not depend on it.
+A round only searches again for pairs whose path from the last round has a
+link that has since filled (``pairs_routed`` in ``result.rounds``); the
+others keep their path, which is still a least-cost one. Each search stops
+once its destinations are settled, so local demand, as from a radiation
+model, needs only small searches. The searches in a round run in parallel,
+one thread per core by default; ``threads`` sets the number. Results do not
+depend on it.
+
+Leave ``include_paths`` off unless you need the paths, for example as a
+baseline for :func:`~transport_flow_model.disrupt`: link flows and skims do
+not need them, and on a large network the path lists are most of the
+output.
 
 ``result.paths`` has one row per OD pair and path: a pair loaded on the same
 path in several rounds has one row. Paths with string link ids are written
