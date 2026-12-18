@@ -12,7 +12,7 @@ from .constraints import (
 )
 from .convergence import ConvergenceWarning, link_costs, relative_gap
 from .costs import BPR, Conical, SpeedFlow, beckmann_objective
-from .demand import Demand
+from .demand import Demand, PruneReport
 from .disruption import (
     DisruptionResults,
     LinkDelta,
@@ -46,6 +46,7 @@ __all__ = [
     "LinkPathIndex",
     "Network",
     "Provenance",
+    "PruneReport",
     "RadiationModel",
     "RunConfig",
     "Scenario",

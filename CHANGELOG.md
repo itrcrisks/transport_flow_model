@@ -13,6 +13,11 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `Demand.prune(min_flow, redistribute=True)` drops OD pairs whose total
+  demand is below `min_flow`, spreads their flow over the same origin's
+  other pairs (keeping origin totals) and returns a `PruneReport` of the
+  pairs dropped and the flow moved and lost.
+
 - A `reason` for each row of unassigned demand (`AssignmentResult.unassigned`)
   and of isolated demand in disruption results: `no_path` (unreachable even
   ignoring capacity), `capacity` (every path has a full link), `tolerance`,

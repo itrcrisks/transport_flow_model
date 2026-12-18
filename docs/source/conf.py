@@ -23,6 +23,7 @@ extensions = [
 # Docstring examples use the public API names without importing them.
 doctest_global_setup = """
 import numpy as np
+import pandas as pd
 from transport_flow_model import *  # noqa: F403
 """
 

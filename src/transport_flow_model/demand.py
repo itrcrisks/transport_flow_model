@@ -11,6 +11,7 @@ alongside the node-level ids.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
@@ -93,8 +94,82 @@ class Demand:
         """Total demand across all OD pairs."""
         return pc.sum(self._table["value"]).as_py() or 0.0
 
+    def prune(
+        self, min_flow: float, *, redistribute: bool = True
+    ) -> tuple[Demand, PruneReport]:
+        """Drop OD pairs whose demand is below ``min_flow``.
+
+        Fine zoning gives many pairs with tiny demand, which cost as much to
+        route as large ones. Pairs are judged on their total over all their
+        rows (so a pair split into classes is kept or dropped whole). With
+        ``redistribute`` (the default), the flow of each origin's dropped
+        pairs is spread over its remaining rows in proportion to their
+        demand, keeping every origin's total; an origin with no remaining
+        pair loses its flow. Without it, all dropped flow is lost.
+
+        Returns the pruned demand and a :class:`PruneReport` of what moved.
+
+        >>> demand = Demand(
+        ...     pd.DataFrame(
+        ...         {
+        ...             "origin_id": ["A", "A", "A", "B"],
+        ...             "destination_id": ["X", "Y", "Z", "X"],
+        ...             "value": [6.0, 3.0, 1.0, 0.5],
+        ...         }
+        ...     )
+        ... )
+        >>> pruned, report = demand.prune(2.0)
+        >>> pruned.to_table().to_pydict()["value"]
+        [6.666666666666667, 3.3333333333333335]
+        >>> report
+        PruneReport(pairs_dropped=2, flow_dropped=1.5, flow_moved=1.0, flow_lost=0.5)
+        """
+        if not (min_flow >= 0):
+            raise ValueError(f"min_flow must be at least 0, got {min_flow}")
+        frame = self._table.to_pandas()
+        keys = ["origin_id", "destination_id"]
+        pair_total = frame.groupby(keys, sort=False)["value"].transform("sum")
+        small = (pair_total < min_flow).to_numpy()
+        dropped = frame.loc[small]
+        kept = frame.loc[~small].copy()
+        flow_dropped = float(dropped["value"].sum())
+        flow_moved = 0.0
+        if redistribute and len(dropped) and len(kept):
+            dropped_by_origin = dropped.groupby("origin_id")["value"].sum()
+            kept_by_origin = kept.groupby("origin_id")["value"].sum()
+            movable = dropped_by_origin[
+                dropped_by_origin.index.isin(kept_by_origin.index)
+                & (kept_by_origin.reindex(dropped_by_origin.index) > 0)
+            ]
+            factor = 1.0 + movable / kept_by_origin.reindex(movable.index)
+            kept["value"] = kept["value"] * kept["origin_id"].map(factor).fillna(1.0)
+            flow_moved = float(movable.sum())
+        n_dropped = int(dropped[keys].drop_duplicates().shape[0])
+        table = pa.Table.from_pandas(
+            kept.reset_index(drop=True), schema=self._table.schema, preserve_index=False
+        )
+        report = PruneReport(
+            pairs_dropped=n_dropped,
+            flow_dropped=flow_dropped,
+            flow_moved=flow_moved,
+            flow_lost=flow_dropped - flow_moved,
+        )
+        return Demand(table), report
+
     def __repr__(self) -> str:
         return f"Demand(n_pairs={self.n_pairs}, total={self.total})"
+
+
+@dataclass(frozen=True)
+class PruneReport:
+    """What :meth:`Demand.prune` did: the OD pairs it dropped, their
+    flow, how much of it moved to the same origins' other pairs, and how
+    much was lost (origins with no pair left, or ``redistribute=False``)."""
+
+    pairs_dropped: int
+    flow_dropped: float
+    flow_moved: float
+    flow_lost: float
 
 
 def _as_table(od: pa.Table | pd.DataFrame) -> pa.Table:
