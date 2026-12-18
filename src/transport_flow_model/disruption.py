@@ -40,6 +40,7 @@ from transport_flow_model.assignment import (
     assign,
     link_flows_table,
 )
+from transport_flow_model.classes import class_shares, collapse_classes, split_by_class
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
@@ -315,12 +316,13 @@ def disrupt(
         raise ValueError("base assignment must include paths (include_paths=True)")
 
     links = _links_with_base_flow(network, base)
+    base_paths, shares = _pair_level_paths(base)
     # Resolve every scenario first so that invalid scenarios fail early.
     changes = [(scenario, _resolve_changes(scenario, links)) for scenario in scenarios]
     # Parse the network and the baseline paths once: neither depends on which
     # links a scenario removes or reprices, and the path table is usually much
     # the larger of the two, so re-reading it per scenario dominates a long run.
-    prepared = core.prepare_disruption(links, base.paths)
+    prepared = core.prepare_disruption(links, base_paths)
     edge_ids = links["edge_id"].combine_chunks()
     flows = links["flow"]
 
@@ -334,7 +336,7 @@ def disrupt(
         result = _evaluate(
             prepared,
             links,
-            base.paths,
+            base_paths,
             scenario,
             removed,
             new_costs,
@@ -343,6 +345,8 @@ def disrupt(
         )
         if path_attributes:
             result = _with_path_attributes(result, path_attributes)
+        if shares is not None:
+            result = _split_result(result, shares, base.classes)
         results.append(result)
     return DisruptionResults(
         base=base,
@@ -447,7 +451,8 @@ def sweep(
         _sweep_scenario(scenario, links, measures, measure_values)
         for scenario in scenarios
     ]
-    prepared = core.prepare_disruption(links, base.paths)
+    base_paths, shares = _pair_level_paths(base)
+    prepared = core.prepare_disruption(links, base_paths)
     result = prepared.sweep(
         core_scenarios,
         measures=measure_values,
@@ -527,6 +532,11 @@ def sweep(
                     _attribute_overrides(core_scenario, measures),
                 )
                 for scenario, core_scenario in zip(scenarios, core_scenarios)
+            }
+        if shares is not None:
+            details = {
+                scenario_id: _split_result(detail, shares, base.classes)
+                for scenario_id, detail in details.items()
             }
     return SweepResult(
         summary=summary, details=details, wall_time_s=time.perf_counter() - start
@@ -613,6 +623,31 @@ def _sweep_scenario(
         "measure_edges": measure_edges,
         "measure_values": measure_new,
     }
+
+
+def _pair_level_paths(base: AssignmentResult) -> tuple[pa.Table, pa.Table | None]:
+    """The baseline paths with one row per OD pair and path, and, for a
+    baseline split into demand classes, each pair's class shares."""
+    if not base.classes:
+        return base.paths, None
+    shares = class_shares(base.paths, base.classes, value="flow")
+    paths = collapse_classes(base.paths, base.classes, path_column(base.paths))
+    return paths, shares
+
+
+def _split_result(result: Any, shares: pa.Table, classes: Sequence[str]) -> Any:
+    """A scenario's rerouted, repriced, isolated and loss tables split by
+    demand class, in proportion to each pair's baseline class shares."""
+    changes = {
+        "rerouted": split_by_class(result.rerouted, shares, classes, ["flow"]),
+        "isolated": split_by_class(result.isolated, shares, classes, ["value"]),
+        "losses": split_by_class(
+            result.losses, shares, classes, ["flow", "rerouting_loss"]
+        ),
+    }
+    if result.repriced is not None:
+        changes["repriced"] = split_by_class(result.repriced, shares, classes, ["flow"])
+    return dataclasses.replace(result, **changes)
 
 
 def _with_path_attributes(

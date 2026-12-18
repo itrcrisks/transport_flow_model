@@ -13,6 +13,13 @@ the versioning policy in the documentation).
 
 ### Added
 
+- Demand classes: `assign(..., classes=["purpose", ...])` routes each OD pair
+  on its total over the named demand columns and returns `paths` and
+  `unassigned` split by class, in proportion to each pair's demand in each
+  class. `disrupt` and `sweep` split their rerouted, repriced, isolated and
+  loss tables the same way for such a baseline (`AssignmentResult.classes`,
+  or `AssignmentResult.from_tables(..., classes=...)` for a reloaded one).
+
 - `Demand.prune(min_flow, redistribute=True)` drops OD pairs whose total
   demand is below `min_flow`, spreads their flow over the same origin's
   other pairs (keeping origin totals) and returns a `PruneReport` of the

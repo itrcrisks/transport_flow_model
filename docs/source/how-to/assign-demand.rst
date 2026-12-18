@@ -116,3 +116,30 @@ the size of string link ids. One row per link is then a cheap
 :func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
 accept either form as the baseline and return rerouted and repriced paths in
 the same form.
+
+Demand classes
+--------------
+
+Demand often comes in classes that share the network but are reported
+separately, such as trip purposes. Name their columns in ``classes``: each
+OD pair is routed on its total, and ``paths`` and ``unassigned`` come back
+split by class in proportion to the pair's demand in each. The split is
+exact, since all of a pair's paths and any remainder are scaled alike.
+
+>>> by_purpose = Demand.from_dataframe(
+...     pd.DataFrame(
+...         {
+...             "origin_id": ["A", "A"],
+...             "destination_id": ["B", "B"],
+...             "value": [5, 2],
+...             "purpose": ["work", "school"],
+...         }
+...     )
+... )
+>>> result = assign(network, by_purpose, include_paths=True, classes=["purpose"])
+>>> result.paths.select(["origin_id", "purpose", "flow", "cost"]).to_pylist()
+[{'origin_id': 'A', 'purpose': 'work', 'flow': 5.0, 'cost': 8.0}, {'origin_id': 'A', 'purpose': 'school', 'flow': 2.0, 'cost': 8.0}]
+
+:func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
+split their rerouted, repriced, isolated and per-pair loss tables by the same
+classes when the baseline has them; their summaries stay totals.

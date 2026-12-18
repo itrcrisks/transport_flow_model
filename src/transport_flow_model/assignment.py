@@ -50,6 +50,12 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from transport_flow_model import core
+from transport_flow_model.classes import (
+    check_classes,
+    class_shares,
+    pair_totals,
+    split_by_class,
+)
 from transport_flow_model.convergence import ConvergenceWarning
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
@@ -213,6 +219,7 @@ class AssignmentResult:
     provenance: Provenance
     paths: pa.Table | None = None
     gap_history: tuple[float, ...] = ()
+    classes: tuple[str, ...] = ()
     rounds: pa.Table | None = None
     report: Mapping[str, Any] = field(default_factory=dict)
 
@@ -225,8 +232,13 @@ class AssignmentResult:
         skims: pa.Table | None = None,
         unassigned: pa.Table | None = None,
         provenance: Provenance | None = None,
+        classes: Sequence[str] = (),
     ) -> AssignmentResult:
-        """Wrap previously saved tables (e.g. reloaded from CSV/Parquet)."""
+        """Wrap previously saved tables (e.g. reloaded from CSV/Parquet).
+
+        ``classes`` names the class columns of ``paths`` if it was assigned
+        with ``classes``, so that disruption results are split the same way.
+        """
         if skims is None and paths is not None:
             skims = _skims_from_paths(paths)
         return cls(
@@ -235,6 +247,7 @@ class AssignmentResult:
             unassigned=(unassigned if unassigned is not None else _empty_unassigned()),
             provenance=provenance or _provenance("loaded", {}, 0, None, None, None),
             paths=paths,
+            classes=tuple(classes),
         )
 
 
@@ -262,6 +275,7 @@ def assign(
     include_paths: bool = False,
     path_attributes: Sequence[str] = (),
     background: AssignmentResult | None = None,
+    classes: Sequence[str] = (),
     seed: int | None = None,
     **options: Any,
 ) -> AssignmentResult:
@@ -289,7 +303,14 @@ def assign(
         A previous result whose link flows are already on the network (for
         example trips of another kind assigned first). They take up
         capacity, and are returned separately from the flow assigned now;
-        see "Loads already on the network" below. ``"sequential"`` only.
+        see below. ``"sequential"`` only.
+    classes : sequence of str
+        Demand columns that classify trips, such as ``"purpose"`` or
+        ``"mode"``, without changing how they are routed. Each OD pair is
+        routed on its total over its classes, and ``paths`` and
+        ``unassigned`` come back split by class (with those columns), in
+        proportion to the pair's demand in each class. The split is exact:
+        a pair's paths and remainder are all scaled alike.
     seed : int, optional
         Random seed, recorded in provenance; deterministic methods ignore it.
     **options
@@ -321,6 +342,10 @@ def assign(
         ) from None
     if path_attributes and not include_paths:
         raise ValueError("path_attributes needs include_paths=True")
+    if classes:
+        check_classes(demand.to_table().column_names, classes)
+        shares = class_shares(demand.to_table(), classes)
+        demand = Demand(pair_totals(demand.to_table(), classes))
     background_flow = _background_flow(network, background)
     run_network = network
     if background_flow is not None:
@@ -342,6 +367,12 @@ def assign(
         output["paths"] = sum_link_attributes(
             output["paths"], network.to_table(), path_attributes
         )
+    if classes:
+        if output.get("paths") is not None:
+            output["paths"] = split_by_class(output["paths"], shares, classes, ["flow"])
+        output["unassigned"] = split_by_class(
+            output["unassigned"], shares, classes, ["value"]
+        )
     wall_time_s = time.perf_counter() - start
     return AssignmentResult(
         link_flows=output["link_flows"],
@@ -349,6 +380,7 @@ def assign(
         unassigned=output["unassigned"],
         paths=output.get("paths"),
         gap_history=tuple(output.get("gap_history", ())),
+        classes=tuple(classes),
         rounds=output.get("rounds"),
         report=output.get("report", {}),
         provenance=_provenance(
