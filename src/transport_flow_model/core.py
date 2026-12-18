@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -166,6 +166,55 @@ class PreparedDisruption:
             None if costs is None else [float(cost) for cost in costs],
         )
         return {name: _from_ffi_stream(payload) for name, payload in result.items()}
+
+    def sweep(
+        self,
+        scenarios: Sequence[Mapping[str, Any]],
+        *,
+        measures: Sequence[Sequence[float]] = (),
+        capacity_constrained: bool = True,
+        directed: bool = True,
+        reroute_changed: bool = False,
+        skip_unaffected: bool = True,
+        detail: bool = False,
+        threads: int | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate many scenarios in parallel against the baseline paths.
+
+        Each scenario is a mapping with ``failed`` (link ids to remove), and
+        optionally ``cost_edges`` and ``cost_values`` (new link costs) and
+        ``measure_edges`` and ``measure_values`` (one list per measure, new
+        measure values). ``measures`` holds one value per link, in network
+        link order, for each extra measure to report a loss in.
+
+        Returns ``summary``, a dict of per-scenario lists (``evaluated``,
+        ``affected_flow``, ``rerouted_flow``, ``isolated_flow``,
+        ``repriced_flow``, ``rerouting_loss`` and ``measure_losses``, one
+        list per measure), and with ``detail``, ``details``: per scenario,
+        ``rerouted_flows``, ``isolated_od``, ``losses`` and ``repriced``
+        tables, and ``link_positions`` and ``link_flow_changes``.
+        """
+        result = self._inner.sweep(
+            list(scenarios),
+            [list(map(float, measure)) for measure in measures],
+            capacity_constrained,
+            directed,
+            reroute_changed,
+            skip_unaffected,
+            detail,
+            threads,
+        )
+        if detail:
+            result["details"] = [
+                {
+                    name: _from_ffi_stream(value)
+                    if name not in ("link_positions", "link_flow_changes")
+                    else value
+                    for name, value in tables.items()
+                }
+                for tables in result["details"]
+            ]
+        return result
 
 
 def prepare(network: pa.Table | pa.RecordBatch | pd.DataFrame) -> PreparedNetwork:

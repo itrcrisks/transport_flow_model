@@ -22,6 +22,7 @@ How a scenario is evaluated against the baseline paths:
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 from collections.abc import Iterable, Mapping, Sequence
@@ -331,6 +332,220 @@ def disrupt(
         skipped=tuple(skipped),
         wall_time_s=time.perf_counter() - start,
     )
+
+
+@dataclass(frozen=True)
+class ScenarioDetail:
+    """The tables behind one row of a :class:`SweepResult` summary.
+
+    ``rerouted``, ``isolated``, ``losses`` and ``repriced`` are as in
+    :class:`ScenarioResult`; ``link_flow_changes`` has ``edge_id`` and
+    ``flow_change`` for every link whose flow changed, instead of the whole
+    link table.
+    """
+
+    rerouted: pa.Table
+    isolated: pa.Table
+    losses: pa.Table
+    repriced: pa.Table
+    link_flow_changes: pa.Table
+
+
+@dataclass(frozen=True)
+class SweepResult:
+    """Output of :func:`sweep`.
+
+    ``summary`` has one row per scenario, in input order: ``scenario_id``,
+    ``evaluated`` (false where ``skip_unaffected`` skipped it),
+    ``affected_flow`` (baseline flow on paths through a removed or changed
+    link), ``rerouted_flow``, ``isolated_flow``, ``repriced_flow``,
+    ``rerouting_loss`` and ``<measure>_loss`` for each measure. ``details``,
+    keyed by scenario id, is set when ``sweep(..., detail=True)``.
+    """
+
+    summary: pa.Table
+    details: Mapping[str, ScenarioDetail] | None
+    wall_time_s: float
+
+
+def sweep(
+    network: Network,
+    scenarios: Sequence[Scenario],
+    base: AssignmentResult,
+    *,
+    measures: Sequence[str] = (),
+    capacity_constrained: bool = True,
+    directed: bool = True,
+    reroute_changed: bool = False,
+    skip_unaffected: bool = True,
+    detail: bool = False,
+    threads: int | None = None,
+) -> SweepResult:
+    """Evaluate many disruption scenarios in parallel, as summaries.
+
+    The same evaluation as :func:`disrupt`, for runs of thousands of
+    scenarios such as a criticality analysis that fails each asset in turn:
+    the baseline paths are parsed once, scenarios run in parallel (``threads``,
+    default one per core), and each returns one summary row rather than
+    full tables. Its ``rerouted_flow``, ``isolated_flow``,
+    ``rerouting_loss`` and ``repriced_flow`` equal those of
+    :meth:`DisruptionResults.summary`.
+
+    ``measures`` names further link attributes (columns of the network,
+    such as travel time or distance) to report a loss in, computed as the
+    cost loss is: the extra amount over the rerouted and repriced trips,
+    against each OD pair's flow-weighted mean over its baseline paths.
+    Rerouting still follows ``cost``. A scenario can change a measure on a
+    link with a :class:`LinkDelta` on that attribute (``value`` or
+    ``scale``); with ``reroute_changed=False``, paths through such a link
+    keep their route and are repriced.
+
+    ``base`` must include paths. With ``detail=True`` each scenario's tables
+    are returned too (see :class:`ScenarioDetail`).
+    """
+    start = time.perf_counter()
+    if base.paths is None:
+        raise ValueError("base assignment must include paths (include_paths=True)")
+    links = _links_with_base_flow(network, base)
+    missing = [name for name in measures if name not in links.column_names]
+    if missing:
+        raise ValueError(f"measures not in the network's link attributes: {missing}")
+    measure_values = [
+        np.asarray(
+            pc.fill_null(pc.cast(links[name], pa.float64()), 0.0).to_numpy(
+                zero_copy_only=False
+            ),
+            dtype=float,
+        )
+        for name in measures
+    ]
+    edge_ids = links["edge_id"]
+    core_scenarios = [
+        _sweep_scenario(scenario, links, measures, measure_values)
+        for scenario in scenarios
+    ]
+    prepared = core.prepare_disruption(links, base.paths)
+    result = prepared.sweep(
+        core_scenarios,
+        measures=measure_values,
+        capacity_constrained=capacity_constrained,
+        directed=directed,
+        reroute_changed=reroute_changed,
+        skip_unaffected=skip_unaffected,
+        detail=detail,
+        threads=threads,
+    )
+    columns = result["summary"]
+    summary = pa.table(
+        {
+            "scenario_id": [scenario.id for scenario in scenarios],
+            "evaluated": pa.array(columns["evaluated"], pa.bool_()),
+            **{
+                name: pa.array(columns[name], pa.float64())
+                for name in (
+                    "affected_flow",
+                    "rerouted_flow",
+                    "isolated_flow",
+                    "repriced_flow",
+                    "rerouting_loss",
+                )
+            },
+            **{
+                f"{name}_loss": pa.array(values, pa.float64())
+                for name, values in zip(measures, columns["measure_losses"])
+            },
+        }
+    )
+    details = None
+    if detail:
+        details = {
+            scenario.id: ScenarioDetail(
+                rerouted=coerce_integral(
+                    tables["rerouted_flows"].select(list(PATH_COLUMNS))
+                ),
+                isolated=coerce_integral(
+                    tables["isolated_od"].select(
+                        ["origin_id", "destination_id", "flow"]
+                    )
+                ).rename_columns(["origin_id", "destination_id", "value"]),
+                losses=coerce_integral(
+                    tables["losses"].select(list(LOSS_COLUMNS)),
+                    columns=(
+                        "flow",
+                        "initial_cost",
+                        "disrupted_cost",
+                        "rerouting_loss",
+                    ),
+                ),
+                repriced=coerce_integral(tables["repriced"].select(list(PATH_COLUMNS))),
+                link_flow_changes=pa.table(
+                    {
+                        "edge_id": edge_ids.take(
+                            pa.array(tables["link_positions"], pa.int64())
+                        ),
+                        "flow_change": pa.array(
+                            tables["link_flow_changes"], pa.float64()
+                        ),
+                    }
+                ),
+            )
+            for scenario, tables in zip(scenarios, result["details"])
+        }
+    return SweepResult(
+        summary=summary, details=details, wall_time_s=time.perf_counter() - start
+    )
+
+
+def _sweep_scenario(
+    scenario: Scenario,
+    links: pa.Table,
+    measures: Sequence[str],
+    measure_values: Sequence[np.ndarray],
+) -> dict[str, Any]:
+    """A scenario in the form ``core.PreparedDisruption.sweep`` takes."""
+    allowed = {"cost", *measures}
+    unsupported = [d for d in scenario.deltas if d.attribute not in allowed]
+    if unsupported:
+        raise NotImplementedError(
+            f"Scenario {scenario.id!r} changes {unsupported[0].attribute!r}, which "
+            "is neither cost nor one of the sweep's measures"
+        )
+    cost_only = dataclasses.replace(
+        scenario, deltas=tuple(d for d in scenario.deltas if d.attribute == "cost")
+    )
+    removed, new_costs = _resolve_changes(cost_only, links)
+    edge_ids = links["edge_id"]
+    measure_edges, measure_new = [], []
+    for name, base_values in zip(measures, measure_values):
+        deltas = [d for d in scenario.deltas if d.attribute == name]
+        ids, values = [], []
+        if deltas:
+            try:
+                delta_ids = pa.array([d.link_id for d in deltas], type=edge_ids.type)
+            except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Scenario {scenario.id!r}: link ids must match the network "
+                    f"edge_id type ({edge_ids.type})"
+                ) from error
+            positions = pc.index_in(delta_ids, edge_ids).to_pylist()
+            for delta, position in zip(deltas, positions):
+                if position is None:
+                    continue
+                ids.append(delta.link_id)
+                values.append(
+                    float(delta.value)
+                    if delta.value is not None
+                    else float(base_values[position]) * float(delta.scale)
+                )
+        measure_edges.append(ids)
+        measure_new.append(values)
+    return {
+        "failed": removed,
+        "cost_edges": _edge_ids_at(links, new_costs),
+        "cost_values": [new_costs[position] for position in sorted(new_costs)],
+        "measure_edges": measure_edges,
+        "measure_values": measure_new,
+    }
 
 
 def _evaluate(

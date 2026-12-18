@@ -1,5 +1,6 @@
 pub mod arrow_ffi;
 pub mod core;
+pub mod sweep;
 
 use std::sync::Mutex;
 
@@ -195,6 +196,136 @@ struct PyPreparedDisruption {
 
 #[pymethods]
 impl PyPreparedDisruption {
+    /// Evaluate many scenarios in parallel; see
+    /// `transport_flow_model.core.PreparedDisruption.sweep`.
+    #[pyo3(signature = (
+        scenarios,
+        measures,
+        capacity_constrained,
+        directed,
+        reroute_changed=false,
+        skip_unaffected=true,
+        detail=false,
+        threads=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn sweep<'py>(
+        &self,
+        py: Python<'py>,
+        scenarios: Vec<Bound<'py, PyAny>>,
+        measures: Vec<Vec<f64>>,
+        capacity_constrained: bool,
+        directed: bool,
+        reroute_changed: bool,
+        skip_unaffected: bool,
+        detail: bool,
+        threads: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        if threads == Some(0) {
+            return Err(PyValueError::new_err("threads must be at least 1"));
+        }
+        let n_links = self.network.edges.len();
+        if let Some(measure) = measures.iter().find(|measure| measure.len() != n_links) {
+            return Err(PyValueError::new_err(format!(
+                "each measure needs one value per link ({n_links}), got {}",
+                measure.len()
+            )));
+        }
+        let scenarios = scenarios
+            .iter()
+            .map(|scenario| sweep_scenario_from_py(scenario, &self.network, measures.len()))
+            .collect::<PyResult<Vec<_>>>()?;
+        let settings = sweep::SweepSettings {
+            capacity_constrained,
+            directed,
+            reroute_changed,
+            skip_unaffected,
+            detail,
+            threads,
+        };
+        let network = &self.network;
+        let paths = &self.paths;
+        let outcomes =
+            py.detach(|| sweep::sweep(&network.edges, paths, &scenarios, &measures, &settings));
+
+        let summary = PyDict::new(py);
+        let column = |name: &str, values: Vec<f64>| summary.set_item(name, values);
+        summary.set_item(
+            "evaluated",
+            outcomes
+                .iter()
+                .map(|(s, _)| s.evaluated)
+                .collect::<Vec<_>>(),
+        )?;
+        column(
+            "affected_flow",
+            outcomes.iter().map(|(s, _)| s.affected_flow).collect(),
+        )?;
+        column(
+            "rerouted_flow",
+            outcomes.iter().map(|(s, _)| s.rerouted_flow).collect(),
+        )?;
+        column(
+            "isolated_flow",
+            outcomes.iter().map(|(s, _)| s.isolated_flow).collect(),
+        )?;
+        column(
+            "repriced_flow",
+            outcomes.iter().map(|(s, _)| s.repriced_flow).collect(),
+        )?;
+        column(
+            "rerouting_loss",
+            outcomes.iter().map(|(s, _)| s.rerouting_loss).collect(),
+        )?;
+        let measure_losses = (0..measures.len())
+            .map(|index| {
+                outcomes
+                    .iter()
+                    .map(|(s, _)| s.measure_losses[index])
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        summary.set_item("measure_losses", measure_losses)?;
+
+        let result = PyDict::new(py);
+        result.set_item("summary", summary)?;
+        if detail {
+            let details = outcomes
+                .iter()
+                .map(|(_, detail)| -> PyResult<Bound<'py, PyDict>> {
+                    let detail = detail.as_ref().expect("detail was requested");
+                    let (rerouted, isolated, losses, repriced) =
+                        arrow_ffi::scenario_detail_to_ffi(py, detail, network)
+                            .map_err(PyValueError::new_err)?;
+                    let tables = PyDict::new(py);
+                    tables.set_item("rerouted_flows", rerouted)?;
+                    tables.set_item("isolated_od", isolated)?;
+                    tables.set_item("losses", losses)?;
+                    tables.set_item("repriced", repriced)?;
+                    tables.set_item(
+                        "link_positions",
+                        detail
+                            .link_flow_changes
+                            .iter()
+                            .map(|(index, _)| *index)
+                            .collect::<Vec<_>>(),
+                    )?;
+                    tables.set_item(
+                        "link_flow_changes",
+                        detail
+                            .link_flow_changes
+                            .iter()
+                            .map(|(_, change)| *change)
+                            .collect::<Vec<_>>(),
+                    )?;
+                    Ok(tables)
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            result.set_item("details", details)?;
+        }
+        Ok(result)
+    }
+
     #[new]
     fn new(network: &Bound<'_, PyAny>, od_flows: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut network = arrow_ffi::prepare_network_ffi(network).map_err(PyValueError::new_err)?;
@@ -300,6 +431,78 @@ fn report_dict<'py>(
     dict.set_item("flow_at_max_rounds", report.flow_at_max_rounds)?;
     dict.set_item("stopped", report.stopped)?;
     Ok(dict)
+}
+
+/// Read one sweep scenario from its Python dict: `failed` link ids, and
+/// `cost_edges`/`cost_values` and `measure_edges`/`measure_values` (one list
+/// per measure) for changed links. Unknown link ids are ignored.
+fn sweep_scenario_from_py(
+    scenario: &Bound<'_, PyAny>,
+    network: &arrow_ffi::PreparedNetwork,
+    n_measures: usize,
+) -> PyResult<sweep::SweepScenario> {
+    let get = |key: &str| -> PyResult<Option<Bound<'_, PyAny>>> {
+        let item = scenario.get_item(key);
+        match item {
+            Ok(value) if !value.is_none() => Ok(Some(value)),
+            Ok(_) => Ok(None),
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyKeyError>(scenario.py()) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    };
+    let decode = |ids: &Bound<'_, PyAny>| {
+        arrow_ffi::decode_edge_ids_ffi(ids, network).map_err(PyValueError::new_err)
+    };
+    let pairs = |edges: Option<Bound<'_, PyAny>>,
+                 values: Option<Bound<'_, PyAny>>|
+     -> PyResult<Vec<(usize, f64)>> {
+        let (Some(edges), Some(values)) = (edges, values) else {
+            return Ok(Vec::new());
+        };
+        let edges = decode(&edges)?;
+        let values: Vec<f64> = values.extract()?;
+        if edges.len() != values.len() {
+            return Err(PyValueError::new_err(
+                "changed link ids and values must have the same length",
+            ));
+        }
+        if let Some(value) = values.iter().find(|value| !value.is_finite()) {
+            return Err(PyValueError::new_err(format!(
+                "changed link values must be finite, got {value}"
+            )));
+        }
+        Ok(edges
+            .into_iter()
+            .zip(values)
+            .filter_map(|(edge, value)| edge.map(|edge| (edge, value)))
+            .collect())
+    };
+
+    let failed_edges = match get("failed")? {
+        Some(ids) => decode(&ids)?.into_iter().flatten().collect(),
+        None => Vec::new(),
+    };
+    let cost_changes = pairs(get("cost_edges")?, get("cost_values")?)?;
+    let mut measure_changes = vec![Vec::new(); n_measures];
+    if let (Some(edges), Some(values)) = (get("measure_edges")?, get("measure_values")?) {
+        let edges: Vec<Bound<'_, PyAny>> = edges.extract()?;
+        let values: Vec<Bound<'_, PyAny>> = values.extract()?;
+        if edges.len() != n_measures || values.len() != n_measures {
+            return Err(PyValueError::new_err(
+                "measure_edges and measure_values need one list per measure",
+            ));
+        }
+        for (index, (edges, values)) in edges.into_iter().zip(values).enumerate() {
+            measure_changes[index] = pairs(Some(edges), Some(values))?;
+        }
+    }
+    Ok(sweep::SweepScenario {
+        failed_edges,
+        cost_changes,
+        measure_changes,
+    })
 }
 
 #[pyfunction]

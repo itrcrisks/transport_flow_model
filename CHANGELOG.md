@@ -13,6 +13,16 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `sweep(network, scenarios, base, ...)` evaluates many disruption scenarios
+  in parallel against one parsed baseline, returning a `SweepResult` with one
+  summary row per scenario (`evaluated`, `affected_flow`, `rerouted_flow`,
+  `isolated_flow`, `repriced_flow`, `rerouting_loss`), equal to
+  `disrupt(...).summary()`. `measures=[...]` names link columns (time,
+  distance, ...) to report a loss in too, and scenarios can change them with
+  `LinkDelta(link, "<measure>", ...)`. `detail=True` adds each scenario's
+  tables and its link flow changes (`ScenarioDetail`). Underneath,
+  `core.PreparedDisruption.sweep`.
+
 - Capacity-constrained allocation options, in `core.allocate`,
   `PreparedNetwork.allocate` and `assign(..., "sequential")`: `max_rounds`,
   `residual_tolerance` (relative) and `min_residual_flow` (absolute) bound

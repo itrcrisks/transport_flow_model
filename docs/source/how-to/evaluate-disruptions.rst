@@ -233,4 +233,46 @@ With ``skip_unaffected=True`` (the default), a scenario is skipped when none of
 its removed or changed links carries baseline flow. Deltas on attributes other
 than ``cost``, such as ``capacity``, raise ``NotImplementedError``.
 
+Many scenarios at once
+----------------------
+
+A criticality analysis fails each asset in turn: thousands of small
+scenarios. :func:`~transport_flow_model.sweep` evaluates them as
+:func:`~transport_flow_model.disrupt` does, but parses the baseline paths
+once, runs scenarios in parallel (``threads``, default one per core), and
+returns one summary row per scenario instead of full tables:
+
+>>> network = tfm.Network(links)
+>>> base = tfm.assign(
+...     network, cost_demand, include_paths=True, capacity_constrained=True
+... )
+>>> swept = tfm.sweep(
+...     network,
+...     [
+...         tfm.Scenario.remove_links("lose_BD", ["BD"]),
+...         tfm.Scenario.remove_links("lose_AC", ["AC"]),
+...         tfm.Scenario.from_changes("diversion", remove=["BD"], cost={"CD": 10}),
+...     ],
+...     base,
+... )
+>>> swept.summary.select(
+...     ["scenario_id", "evaluated", "affected_flow", "rerouted_flow", "rerouting_loss"]
+... ).to_pylist()
+[{'scenario_id': 'lose_BD', 'evaluated': True, 'affected_flow': 10.0, 'rerouted_flow': 10.0, 'rerouting_loss': 20.0}, {'scenario_id': 'lose_AC', 'evaluated': False, 'affected_flow': 0.0, 'rerouted_flow': 0.0, 'rerouting_loss': 0.0}, {'scenario_id': 'diversion', 'evaluated': True, 'affected_flow': 13.0, 'rerouted_flow': 10.0, 'rerouting_loss': 54.0}]
+
+``lose_AC`` was skipped (``evaluated`` is false): no baseline flow uses
+``AC``. The totals equal those of ``disrupt(...).summary()``.
+
+``measures`` names further link columns, such as travel time or distance, to
+report a loss in alongside the cost loss: ``measures=["minutes"]`` adds a
+``minutes_loss`` column, the extra minutes over the rerouted and repriced
+trips. Routes still follow ``cost``. A scenario can change a measure on a
+link with a :class:`~transport_flow_model.LinkDelta` on that column, for
+example a bus diversion that takes longer:
+``LinkDelta("CD", "minutes", value=7.0)``.
+
+``detail=True`` also returns each scenario's rerouted, isolated, repriced
+and per-pair loss tables, and the links whose flow changed
+(``swept.details[scenario_id]``).
+
 Comparing scenarios is the subject of :doc:`../explanation/criticality-and-losses`.

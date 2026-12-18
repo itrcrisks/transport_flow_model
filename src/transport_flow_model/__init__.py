@@ -17,8 +17,11 @@ from .disruption import (
     DisruptionResults,
     LinkDelta,
     Scenario,
+    ScenarioDetail,
     ScenarioResult,
+    SweepResult,
     disrupt,
+    sweep,
 )
 from .model import compute_losses
 from .network import Network
@@ -44,8 +47,10 @@ __all__ = [
     "RadiationModel",
     "RunConfig",
     "Scenario",
+    "ScenarioDetail",
     "ScenarioResult",
     "SpeedFlow",
+    "SweepResult",
     "__version__",
     "aggregate_od",
     "assign",
@@ -63,4 +68,5 @@ __all__ = [
     "radiation_probabilities",
     "relative_gap",
     "scale_to_aggregate",
+    "sweep",
 ]

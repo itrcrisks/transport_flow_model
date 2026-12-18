@@ -461,19 +461,19 @@ pub fn allocation_to_ffi<'py>(
     ))
 }
 
+/// Four Arrow streams: the tables of a disruption result.
+pub type FourStreams<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+
 pub fn disruption_to_ffi<'py>(
     py: Python<'py>,
     output: &DisruptionOutput,
     network: &PreparedNetwork,
-) -> Result<
-    (
-        Bound<'py, PyAny>,
-        Bound<'py, PyAny>,
-        Bound<'py, PyAny>,
-        Bound<'py, PyAny>,
-    ),
-    String,
-> {
+) -> Result<FourStreams<'py>, String> {
     let (rerouted_flows, network_flows, isolated_od, losses) =
         disruption_to_batches(output, network)?;
     Ok((
@@ -627,6 +627,16 @@ impl PreparedOdPaths {
         &self.current_edge_flows
     }
 
+    /// The baseline path rows, in path-table order.
+    pub(crate) fn flows(&self) -> &[OdFlow] {
+        &self.flows
+    }
+
+    /// Each OD pair's flow-weighted mean baseline path cost.
+    pub(crate) fn mean_cost_by_od(&self) -> &HashMap<(usize, usize), f64> {
+        &self.mean_cost_by_od
+    }
+
     /// The disruption inputs for one set of failed links.
     ///
     /// Reaches only the paths that use a failed link, so the cost is
@@ -658,7 +668,7 @@ impl PreparedOdPaths {
         }
     }
 
-    fn rows_for_edge(&self, edge_id: usize) -> Option<&[u32]> {
+    pub(crate) fn rows_for_edge(&self, edge_id: usize) -> Option<&[u32]> {
         let start = *self.indptr.get(edge_id)? as usize;
         let end = *self.indptr.get(edge_id + 1)? as usize;
         Some(&self.rows_by_edge[start..end])
@@ -853,6 +863,39 @@ fn validate_costs(costs: &[f64], n_links: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Internal link indices for a Python iterable of link ids, in order:
+/// `None` for an id that is not in the network.
+pub fn decode_edge_ids_ffi(
+    edge_ids: &Bound<'_, PyAny>,
+    network: &PreparedNetwork,
+) -> Result<Vec<Option<usize>>, String> {
+    let iterator = edge_ids
+        .try_iter()
+        .map_err(|_| "link ids must be an iterable of edge ids".to_string())?;
+    let mut decoded = Vec::new();
+    for value in iterator {
+        let value = value.map_err(|error| error.to_string())?;
+        let external_id = py_external_id(&value, network.edge_kind)?;
+        decoded.push(network.edge_id_to_internal.get(&external_id).copied());
+    }
+    Ok(decoded)
+}
+
+/// Arrow streams for a sweep scenario's detail: rerouted, isolated, losses
+/// and repriced tables, as for [`disruption_to_ffi`].
+pub fn scenario_detail_to_ffi<'py>(
+    py: Python<'py>,
+    detail: &crate::sweep::ScenarioDetail,
+    network: &PreparedNetwork,
+) -> Result<FourStreams<'py>, String> {
+    Ok((
+        batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.rerouted, network)?])?,
+        batches_to_pyarrow_stream(py, vec![demands_batch(&detail.isolated, network)?])?,
+        batches_to_pyarrow_stream(py, vec![losses_batch(&detail.losses, network)?])?,
+        batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.repriced, network)?])?,
+    ))
 }
 
 fn decode_failed_edges(

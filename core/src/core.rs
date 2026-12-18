@@ -621,7 +621,7 @@ fn allocate_with_filter(
 
 /// Run `body` on a pool of `threads` threads, or on rayon's global pool (one
 /// thread per core) when `threads` is `None`.
-fn with_threads<R: Send>(threads: Option<usize>, body: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn with_threads<R: Send>(threads: Option<usize>, body: impl FnOnce() -> R + Send) -> R {
     match threads.map(|n| ThreadPoolBuilder::new().num_threads(n.max(1)).build()) {
         Some(Ok(pool)) => pool.install(body),
         // A pool that cannot be built (resource limits) falls back to the
@@ -935,7 +935,9 @@ fn allocate_capacity_constrained(
         let mut stats = RoundStats {
             round: report.rounds.len() + 1,
             pairs_pending: pending.len(),
-            flow_pending: pending.iter().map(|item| item.demand.flow).sum(),
+            flow_pending: pending
+                .iter()
+                .fold(0.0, |total, item| total + item.demand.flow),
             ..RoundStats::default()
         };
 
@@ -1276,7 +1278,7 @@ pub fn initial_costs_for(
 /// cost per trip and `disrupted_cost` the flow-weighted mean cost of its new
 /// paths, so `rerouting_loss`, `flow x (disrupted_cost - initial_cost)`, is
 /// the extra cost summed over the pair's rerouted trips.
-fn losses_from_initial_costs(
+pub(crate) fn losses_from_initial_costs(
     initial_costs_by_od: &[(usize, usize, f64)],
     disrupted: &[OdFlow],
 ) -> Vec<Loss> {
