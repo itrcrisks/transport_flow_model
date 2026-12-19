@@ -23,9 +23,10 @@ How a scenario is evaluated against the baseline paths:
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -189,16 +190,15 @@ class ScenarioResult:
       link (and, with ``on_cost_change="reroute"``, a link whose cost changed).
       ``cost`` uses the scenario's link costs.
     - ``isolated``: demand that could not be rerouted (``origin_id``,
-      ``destination_id``, ``value``).
-    - ``link_flows``: the scenario link table (with changed costs) and the
-      resulting ``flow``: kept and repriced baseline flows plus rerouted
-      flows.
+      ``destination_id``, ``value``, ``reason``).
     - ``losses``: per OD pair with rerouted or repriced flow: that ``flow``,
       ``initial_cost`` (the pair's mean baseline cost per trip, weighted by
       flow over all its baseline paths), ``disrupted_cost`` (the flow-weighted
       mean cost per trip of its rerouted and repriced paths) and
       ``rerouting_loss``, ``flow * (disrupted_cost - initial_cost)``: the
       extra cost summed over those trips.
+    - ``link_flow_changes``: ``edge_id`` and ``flow_change`` for every link
+      whose flow changed against the baseline.
     - ``repriced``: baseline paths kept although they use a link whose cost
       changed (columns as ``rerouted``), with ``cost`` the baseline path cost
       plus the cost changes of the changed links on the path. Empty when
@@ -209,15 +209,31 @@ class ScenarioResult:
       ``disrupted_cost`` (flow-weighted means per trip) and
       ``spillover_loss``, the extra cost summed over those trips. ``None``
       with fixed-cost rerouting, where rerouted trips change no costs.
+
+    :attr:`link_flows` gives the whole scenario link table, built when first
+    read.
     """
 
     scenario: Scenario
     rerouted: pa.Table
     isolated: pa.Table
-    link_flows: pa.Table
     losses: pa.Table
+    link_flow_changes: pa.Table
     repriced: pa.Table | None = None
     spillover: pa.Table | None = None
+    _link_flows: Callable[[], pa.Table] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @functools.cached_property
+    def link_flows(self) -> pa.Table:
+        """The scenario link table (with changed costs) and its ``flow``:
+        the baseline flow plus ``link_flow_changes``. With
+        ``reroute="reassign"`` it is the reassignment's link table, with
+        ``background_flow`` (the unaffected trips) and congested costs."""
+        if self._link_flows is None:
+            raise ValueError("this ScenarioResult was built without its link table")
+        return self._link_flows()
 
 
 @dataclass(frozen=True)
@@ -355,8 +371,12 @@ def disrupt(
             if skip_unaffected and not _affects_flow(edge_ids, links["flow"], removed):
                 skipped.append(scenario)
                 continue
+            tables = reassigner.evaluate(removed)
+            full = tables.pop("link_flows")
             results.append(
-                ScenarioResult(scenario=scenario, **reassigner.evaluate(removed))
+                ScenarioResult(
+                    scenario=scenario, **tables, _link_flows=lambda full=full: full
+                )
             )
     else:
         run = _run_engine(
@@ -371,26 +391,13 @@ def disrupt(
             detail=True,
             threads=None,
         )
-        for scenario, core_scenario, evaluated, tables in zip(
-            scenarios, run.core_scenarios, run.summary["evaluated"], run.details
-        ):
+        for evaluated, tables in zip(run.summary["evaluated"], run.details):
             if not evaluated:
-                skipped.append(scenario)
+                skipped.append(tables.scenario)
                 continue
-            results.append(
-                ScenarioResult(
-                    scenario=scenario,
-                    rerouted=tables.rerouted,
-                    isolated=tables.isolated,
-                    link_flows=_scenario_link_flows(
-                        links, core_scenario, tables.link_flow_changes
-                    ),
-                    losses=tables.losses,
-                    repriced=tables.repriced,
-                )
-            )
+            results.append(tables)
     if path_attributes:
-        results = [_with_path_attributes(r, path_attributes) for r in results]
+        results = [_with_path_attributes(r, links, path_attributes) for r in results]
     if shares is not None:
         results = [_split_result(r, shares, base.classes) for r in results]
     return DisruptionResults(
@@ -402,23 +409,6 @@ def disrupt(
 
 
 @dataclass(frozen=True)
-class ScenarioDetail:
-    """The tables behind one row of a :class:`SweepResult` summary.
-
-    ``rerouted``, ``isolated``, ``losses`` and ``repriced`` are as in
-    :class:`ScenarioResult`; ``link_flow_changes`` has ``edge_id`` and
-    ``flow_change`` for every link whose flow changed, instead of the whole
-    link table.
-    """
-
-    rerouted: pa.Table
-    isolated: pa.Table
-    losses: pa.Table
-    repriced: pa.Table
-    link_flow_changes: pa.Table
-
-
-@dataclass(frozen=True)
 class SweepResult:
     """Output of :func:`sweep`.
 
@@ -427,11 +417,13 @@ class SweepResult:
     ``affected_flow`` (baseline flow on paths through a removed or changed
     link), ``rerouted_flow``, ``isolated_flow``, ``repriced_flow``,
     ``rerouting_loss`` and ``<measure>_loss`` for each measure. ``details``,
-    keyed by scenario id, is set when ``sweep(..., detail=True)``.
+    keyed by scenario id, holds each scenario's :class:`ScenarioResult` when
+    ``sweep(..., detail=True)`` (empty tables for a scenario that was not
+    evaluated).
     """
 
     summary: pa.Table
-    details: Mapping[str, ScenarioDetail] | None
+    details: Mapping[str, ScenarioResult] | None
     wall_time_s: float
 
 
@@ -473,7 +465,7 @@ def sweep(
     ``congested_cost``.
 
     ``base`` must include paths. With ``detail=True`` each scenario's tables
-    are returned too (see :class:`ScenarioDetail`), and ``path_attributes``
+    are returned too, as :class:`ScenarioResult`, and ``path_attributes``
     names link columns to sum along their rerouted and repriced paths, with
     the scenario's changes to those columns applied.
     """
@@ -520,19 +512,17 @@ def sweep(
     details = None
     if run.details is not None:
         details = {}
-        for scenario, core_scenario, detail_tables in zip(
-            scenarios, run.core_scenarios, run.details
-        ):
+        for core_scenario, result in zip(run.core_scenarios, run.details):
             if path_attributes:
-                detail_tables = _detail_with_path_attributes(
-                    detail_tables,
+                result = _with_path_attributes(
+                    result,
                     links,
                     path_attributes,
                     _attribute_overrides(core_scenario, measures),
                 )
             if shares is not None:
-                detail_tables = _split_result(detail_tables, shares, base.classes)
-            details[scenario.id] = detail_tables
+                result = _split_result(result, shares, base.classes)
+            details[result.scenario.id] = result
     return SweepResult(
         summary=summary, details=details, wall_time_s=time.perf_counter() - start
     )
@@ -545,7 +535,7 @@ class _EngineRun:
     links: pa.Table
     core_scenarios: list[dict[str, Any]]
     summary: Mapping[str, Any]
-    details: list[ScenarioDetail] | None
+    details: list[ScenarioResult] | None
 
 
 def _run_engine(
@@ -595,15 +585,31 @@ def _run_engine(
     if detail:
         edge_ids = links["edge_id"]
         details = [
-            _detail_from_tables(tables, edge_ids) for tables in result["details"]
+            _result_from_tables(scenario, core_scenario, tables, links, edge_ids)
+            for scenario, core_scenario, tables in zip(
+                scenarios, core_scenarios, result["details"]
+            )
         ]
     return _EngineRun(links, core_scenarios, result["summary"], details)
 
 
-def _detail_from_tables(tables: Mapping[str, Any], edge_ids: Any) -> ScenarioDetail:
+def _result_from_tables(
+    scenario: Scenario,
+    core_scenario: Mapping[str, Any],
+    tables: Mapping[str, Any],
+    links: pa.Table,
+    edge_ids: Any,
+) -> ScenarioResult:
     """A scenario's tables from the engine, in the package's result schemas."""
     loss_columns = ("flow", "initial_cost", "disrupted_cost", "rerouting_loss")
-    return ScenarioDetail(
+    changes = pa.table(
+        {
+            "edge_id": edge_ids.take(pa.array(tables["link_positions"], pa.int64())),
+            "flow_change": pa.array(tables["link_flow_changes"], pa.float64()),
+        }
+    )
+    return ScenarioResult(
+        scenario=scenario,
         rerouted=as_float64(
             tables["rerouted_flows"].select(path_columns(tables["rerouted_flows"]))
         ),
@@ -618,14 +624,8 @@ def _detail_from_tables(tables: Mapping[str, Any], edge_ids: Any) -> ScenarioDet
         repriced=as_float64(
             tables["repriced"].select(path_columns(tables["repriced"]))
         ),
-        link_flow_changes=pa.table(
-            {
-                "edge_id": edge_ids.take(
-                    pa.array(tables["link_positions"], pa.int64())
-                ),
-                "flow_change": pa.array(tables["link_flow_changes"], pa.float64()),
-            }
-        ),
+        link_flow_changes=changes,
+        _link_flows=lambda: _scenario_link_flows(links, core_scenario, changes),
     )
 
 
@@ -675,23 +675,6 @@ def _attribute_overrides(
         )
         if edges
     }
-
-
-def _detail_with_path_attributes(
-    detail: ScenarioDetail,
-    links: pa.Table,
-    attributes: Sequence[str],
-    overrides: Mapping[str, Mapping[Any, float]],
-) -> ScenarioDetail:
-    return dataclasses.replace(
-        detail,
-        rerouted=sum_link_attributes(
-            detail.rerouted, links, attributes, overrides=overrides
-        ),
-        repriced=sum_link_attributes(
-            detail.repriced, links, attributes, overrides=overrides
-        ),
-    )
 
 
 def _sweep_scenario(
@@ -757,7 +740,9 @@ def _pair_level_paths(base: AssignmentResult) -> tuple[pa.Table, pa.Table | None
     return paths, shares
 
 
-def _split_result(result: Any, shares: pa.Table, classes: Sequence[str]) -> Any:
+def _split_result(
+    result: ScenarioResult, shares: pa.Table, classes: Sequence[str]
+) -> ScenarioResult:
     """A scenario's rerouted, repriced, isolated and loss tables split by
     demand class, in proportion to each pair's baseline class shares."""
     changes = {
@@ -769,7 +754,7 @@ def _split_result(result: Any, shares: pa.Table, classes: Sequence[str]) -> Any:
     }
     if result.repriced is not None:
         changes["repriced"] = split_by_class(result.repriced, shares, classes, ["flow"])
-    if getattr(result, "spillover", None) is not None:
+    if result.spillover is not None:
         changes["spillover"] = split_by_class(
             result.spillover, shares, classes, ["flow", "spillover_loss"]
         )
@@ -777,17 +762,21 @@ def _split_result(result: Any, shares: pa.Table, classes: Sequence[str]) -> Any:
 
 
 def _with_path_attributes(
-    result: ScenarioResult, attributes: Sequence[str]
+    result: ScenarioResult,
+    links: pa.Table,
+    attributes: Sequence[str],
+    overrides: Mapping[str, Mapping[Any, float]] | None = None,
 ) -> ScenarioResult:
     """``result`` with ``attributes`` summed along its rerouted and repriced
-    paths, from the scenario's link table."""
-    links = result.link_flows
+    paths, from the baseline links with a scenario's ``overrides``."""
     repriced = result.repriced
     return dataclasses.replace(
         result,
-        rerouted=sum_link_attributes(result.rerouted, links, attributes),
+        rerouted=sum_link_attributes(
+            result.rerouted, links, attributes, overrides=overrides
+        ),
         repriced=(
-            sum_link_attributes(repriced, links, attributes)
+            sum_link_attributes(repriced, links, attributes, overrides=overrides)
             if repriced is not None
             else None
         ),

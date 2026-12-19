@@ -10,6 +10,7 @@ from transport_flow_model import (
     LinkDelta,
     Network,
     Scenario,
+    ScenarioResult,
     assign,
     datasets,
     disrupt,
@@ -123,6 +124,40 @@ def test_details_match_disrupt(small):
             check_names=False,
             check_dtype=False,
         )
+
+
+def test_details_are_scenario_results(small):
+    network, base = small
+    disrupted = {
+        result.scenario.id: result
+        for result in disrupt(network, SCENARIOS, base=base).results
+    }
+    swept = sweep(network, SCENARIOS, base, detail=True)
+    # Every scenario has its result, evaluated or not.
+    assert list(swept.details) == [scenario.id for scenario in SCENARIOS]
+    for scenario in SCENARIOS:
+        detail = swept.details[scenario.id]
+        assert isinstance(detail, ScenarioResult)
+        assert detail.scenario == scenario
+        if scenario.id in disrupted:
+            # The link table is built on demand, as from disrupt.
+            assert detail.link_flows.equals(disrupted[scenario.id].link_flows)
+        else:
+            assert detail.rerouted.num_rows == 0
+            assert detail.link_flow_changes.num_rows == 0
+
+
+def test_a_result_without_its_link_table_says_so():
+    empty = pa.table({"edge_id": pa.array([], pa.string())})
+    result = ScenarioResult(
+        scenario=Scenario.remove_links("x", ["x"]),
+        rerouted=empty,
+        isolated=empty,
+        losses=empty,
+        link_flow_changes=empty,
+    )
+    with pytest.raises(ValueError, match="without its link table"):
+        _ = result.link_flows
 
 
 def test_measure_loss_follows_the_measure(small):

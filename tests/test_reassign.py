@@ -100,6 +100,14 @@ def test_reassigned_detours_congest_and_spill_over(network, demand):
     flows = reassigned.link_flows.to_pandas().set_index("edge_id")
     assert flows.loc["fast", "flow"] == pytest.approx(16.0)
     assert flows.loc["cut", "flow"] == 0.0
+    # The changes against the baseline: 6 more on fast and ca, 6 fewer on cut.
+    changes = dict(
+        zip(
+            reassigned.link_flow_changes["edge_id"].to_pylist(),
+            reassigned.link_flow_changes["flow_change"].to_pylist(),
+        )
+    )
+    assert changes == pytest.approx({"fast": 6.0, "ca": 6.0, "cut": -6.0}, abs=1e-6)
 
     summary = disrupt(network, lose_cut, base=base, reroute="reassign").summary()
     assert summary["spillover_loss"].to_pylist() == pytest.approx([6.0])

@@ -35,6 +35,12 @@ the versioning policy in the documentation).
   methods; the Li et al. (2026) preset (no `cost_model`) keeps two-way.
 - `Provenance.options` records plain, serialisable values (a cost model by
   its class name); the live options are in `AssignmentResult.method_options`.
+- **One scenario result type:** `sweep(detail=True)` returns a
+  `ScenarioResult` per scenario (also those not evaluated), and
+  `ScenarioDetail` is gone. `ScenarioResult` always has `link_flow_changes`
+  (also with `reroute="reassign"`); `link_flows` is now a property built
+  when first read, and its constructor takes `link_flow_changes` in place of
+  `link_flows`.
 
 ### Removed
 

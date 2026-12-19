@@ -161,7 +161,7 @@ class Reassigner:
         if path_column(self.base_paths) == INDEX_PATH:
             options["path_ids"] = "index"
 
-        from transport_flow_model.assignment import assign
+        from transport_flow_model.assignment import FLOW_EPSILON, assign
 
         if reachable.num_rows:
             result = assign(
@@ -191,10 +191,21 @@ class Reassigner:
             [t.cast(isolated[0].schema) for t in isolated if t.num_rows]
             or [isolated[0]]
         ).rename_columns(["origin_id", "destination_id", "value", "reason"])
+        change = (
+            pc.cast(link_flows["flow"], pa.float64()).to_numpy(zero_copy_only=False)
+            - self.base_flow
+        )
+        changed = np.flatnonzero(np.abs(change) > FLOW_EPSILON)
         return {
             "rerouted": rerouted,
             "isolated": isolated_table,
             "link_flows": link_flows,
+            "link_flow_changes": pa.table(
+                {
+                    "edge_id": self.links["edge_id"].take(pa.array(changed)),
+                    "flow_change": pa.array(change[changed], pa.float64()),
+                }
+            ),
             "losses": losses,
             "spillover": spillover,
         }

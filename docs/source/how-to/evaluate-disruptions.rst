@@ -280,9 +280,12 @@ link with a :class:`~transport_flow_model.LinkDelta` on that column, for
 example a bus diversion that takes longer:
 ``LinkDelta("CD", "minutes", value=7.0)``.
 
-``detail=True`` also returns each scenario's rerouted, isolated, repriced
-and per-pair loss tables, and the links whose flow changed
-(``swept.details[scenario_id]``).
+``detail=True`` also returns each scenario's
+:class:`~transport_flow_model.ScenarioResult`, as from ``disrupt``
+(``swept.details[scenario_id]``): its rerouted, isolated, repriced and
+per-pair loss tables and the links whose flow changed. Its whole link table,
+``link_flows``, is built only when read, so a detailed sweep of many
+scenarios stays small.
 
 Congested baselines
 -------------------
