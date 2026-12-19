@@ -9,6 +9,7 @@ from transport_flow_model import (
     BPR,
     Demand,
     GeneralisedCost,
+    LoadingReport,
     Network,
     assign,
     datasets,
@@ -72,6 +73,13 @@ def test_capacity_limits_and_reasons(siouxfalls):
     capped = assign(tight, demand, "congestion", cost_model=model, max_rounds=2)
     assert capped.rounds.num_rows == 2
     assert "max_rounds" in capped.unassigned["reason"].to_pylist()
+    # The report totals what each reason left out.
+    assert isinstance(capped.report, LoadingReport)
+    at_max = capped.unassigned.filter(
+        pc.equal(capped.unassigned["reason"], "max_rounds")
+    )
+    assert capped.report.flow_at_max_rounds == pytest.approx(_total(at_max, "value"))
+    assert not capped.report.stopped
 
 
 def test_one_row_per_pair_and_path_and_index_paths(siouxfalls):

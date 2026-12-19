@@ -148,7 +148,7 @@ def test_assign_returns_rounds_and_logs(tight, caplog):
     with caplog.at_level("INFO", logger="transport_flow_model.assignment"):
         result = assign(network, demand, capacity_constrained=True, max_rounds=3)
     assert result.rounds.num_rows == 3
-    assert result.report["flow_at_max_rounds"] > 0
+    assert result.report.flow_at_max_rounds > 0
     assert sum("round 1:" in message for message in caplog.messages) == 1
 
     unconstrained = assign(network, demand)

@@ -114,7 +114,7 @@ def test_msa_convergence_rate(siouxfalls, record_property):
     """
     network, demand = siouxfalls
     result = assign(network, demand, "msa", target_gap=0.0, max_iterations=200)
-    gaps = np.array(result.gap_history)
+    gaps = np.array(result.report.gap_history)
     record_property("gap_at_50", float(gaps[48]))
     record_property("gap_at_200", float(gaps[-1]))
     assert gaps[48] > 1e-3  # 50 passes is not enough, by an order of magnitude
@@ -131,7 +131,7 @@ def test_gap_history_trends_down_without_being_monotone(converged):
     trend converges, so only the trend is asserted; the rate itself is
     pinned by :func:`test_msa_convergence_rate`.
     """
-    gaps = np.array(converged.gap_history)
+    gaps = np.array(converged.report.gap_history)
     assert gaps[-1] < gaps[0]
     assert gaps[-1] < gaps[0] / 100.0
 
@@ -283,10 +283,12 @@ def test_provenance_is_populated_and_consistent(converged):
         "max_iterations": SIOUXFALLS_BUDGET,
     }
     assert provenance.iterations > 1
-    assert len(converged.gap_history) == provenance.iterations - 1
-    assert converged.gap_history[-1] == provenance.relative_gap
+    assert len(converged.report.gap_history) == provenance.iterations - 1
+    assert converged.report.gap_history[-1] == provenance.relative_gap
     assert provenance.wall_time_s > 0
-    assert all(isinstance(gap, float) for gap in converged.gap_history)
+    assert all(isinstance(gap, float) for gap in converged.report.gap_history)
+    assert converged.report.stop == "converged"
+    assert converged.report.paths_dropped == 0
 
 
 def test_paths_are_never_returned(converged):
@@ -310,7 +312,8 @@ def test_single_iteration_is_all_or_nothing(siouxfalls):
     single = assign(network, demand, "msa", max_iterations=1)
     sequential = assign(network, demand, "sequential")
     assert single.provenance.relative_gap is None
-    assert single.gap_history == ()
+    assert single.report.gap_history == ()
+    assert single.report.stop == "max_iterations"
     assert single.provenance.iterations == 1
     np.testing.assert_allclose(
         single.link_flows["flow"].to_numpy(zero_copy_only=False),
@@ -323,7 +326,8 @@ def test_time_limit_stops_after_the_first_gap(siouxfalls):
     network, demand = siouxfalls
     result = assign(network, demand, "msa", time_limit_s=0.0, max_iterations=50)
     assert result.provenance.iterations == 2
-    assert len(result.gap_history) == 1
+    assert len(result.report.gap_history) == 1
+    assert result.report.stop == "time_limit"
     # Stopped before averaging, so the flows are still the AON load.
     single = assign(network, demand, "msa", max_iterations=1)
     np.testing.assert_array_equal(
@@ -343,7 +347,7 @@ def test_explicit_cost_function_matches_the_default(siouxfalls):
         target_gap=0.0,
         cost_model=BPR.from_network(network),
     )
-    assert explicit.gap_history == default.gap_history
+    assert explicit.report.gap_history == default.report.gap_history
     np.testing.assert_array_equal(
         explicit.link_flows["flow"].to_numpy(zero_copy_only=False),
         default.link_flows["flow"].to_numpy(zero_copy_only=False),
@@ -365,8 +369,8 @@ def test_distance_cost_reaches_the_cost_function():
     )
     plain = assign(network, demand, "msa", max_iterations=3, target_gap=0.0)
     assert np.isfinite(priced.provenance.relative_gap)
-    assert len(priced.gap_history) == 2
-    assert priced.gap_history != plain.gap_history
+    assert len(priced.report.gap_history) == 2
+    assert priced.report.gap_history != plain.report.gap_history
 
 
 # --- 7. unreachable demand --------------------------------------------------

@@ -109,6 +109,41 @@ class Provenance:
 
 
 @dataclass(frozen=True)
+class LoadingReport:
+    """How a loading that respects link capacity ended (``"sequential"`` and
+    ``"congestion"``).
+
+    ``flow_below_tolerance`` is the flow left unassigned by
+    ``residual_tolerance`` or ``min_residual_flow``; ``flow_at_max_rounds``
+    the flow still pending when ``max_rounds`` ran out; ``stopped`` whether
+    a progress callback stopped the run. Each also appears, per OD pair, in
+    ``AssignmentResult.unassigned``.
+    """
+
+    flow_below_tolerance: float = 0.0
+    flow_at_max_rounds: float = 0.0
+    stopped: bool = False
+
+
+@dataclass(frozen=True)
+class MSAReport:
+    """How an ``"msa"`` run ended.
+
+    ``stop`` is why it stopped: ``"converged"`` (``target_gap`` reached),
+    ``"max_iterations"`` or ``"time_limit"``. ``gap_history`` is the
+    relative gap measured on each pass after the first, its last value
+    ``provenance.relative_gap``. With ``min_path_share``,
+    ``paths_dropped`` counts the paths it dropped and ``path_flow_moved``
+    the flow it moved to their pairs' other paths.
+    """
+
+    stop: str
+    gap_history: tuple[float, ...] = ()
+    paths_dropped: int = 0
+    path_flow_moved: float = 0.0
+
+
+@dataclass(frozen=True)
 class AssignmentResult:
     """Result of assigning demand to a network.
 
@@ -132,9 +167,10 @@ class AssignmentResult:
       ``pairs_routed``, ``pairs_pending``, ``flow_pending``, ``flow_loaded``,
       ``links_saturated``, ``seconds``); ``None`` for other methods.
 
-    ``report`` holds method-specific totals; for ``"sequential"``, the flow
-    left unassigned by its tolerances (``flow_below_tolerance``) and by
-    running out of rounds (``flow_at_max_rounds``), and ``stopped``.
+    ``report`` says how the method ended: a :class:`LoadingReport` for
+    ``"sequential"`` and ``"congestion"``, an :class:`MSAReport` (with the
+    gap history) for ``"msa"``, and ``None`` for tables reloaded with
+    :meth:`from_tables`.
 
     ``capacity`` says how the method read link ``capacity``: ``"hard"`` (a
     limit no flow exceeds), ``"soft"`` (a cost-curve parameter, as in
@@ -151,10 +187,9 @@ class AssignmentResult:
     unassigned: pa.Table
     provenance: Provenance
     paths: pa.Table | None = None
-    gap_history: tuple[float, ...] = ()
     classes: tuple[str, ...] = ()
     rounds: pa.Table | None = None
-    report: Mapping[str, Any] = field(default_factory=dict)
+    report: LoadingReport | MSAReport | None = None
     capacity: str | None = None
     method_options: Mapping[str, Any] = field(default_factory=dict)
 
@@ -329,10 +364,9 @@ def assign(
         skims=output["skims"],
         unassigned=output["unassigned"],
         paths=output.get("paths"),
-        gap_history=tuple(output.get("gap_history", ())),
         classes=tuple(classes),
         rounds=output.get("rounds"),
-        report=output.get("report", {}),
+        report=output.get("report"),
         capacity=output["capacity"],
         method_options=_method_options(backend, options, output),
         provenance=_provenance(
@@ -467,7 +501,11 @@ def _assign_sequential(
         "capacity": "hard" if capacity_constrained else "none",
         "directed": directed,
         "rounds": _rounds_table(report["rounds"]),
-        "report": {key: value for key, value in report.items() if key != "rounds"},
+        "report": LoadingReport(
+            flow_below_tolerance=float(report["flow_below_tolerance"]),
+            flow_at_max_rounds=float(report["flow_at_max_rounds"]),
+            stopped=bool(report["stopped"]),
+        ),
     }
 
 
@@ -745,7 +783,7 @@ def _assign_congestion(
         "capacity": "hard" if capacity_constrained else "none",
         "directed": directed,
         "rounds": _rounds_table(rounds),
-        "report": report,
+        "report": LoadingReport(**report),
     }
 
 
@@ -1266,23 +1304,26 @@ def _assign_msa(
         flows,
     )
     paths = None
-    report: dict[str, Any] = {}
+    pruned: dict[str, Any] = {}
     if context.paths is not None:
         # The flows handed back average every pass but a last one that only
         # measured the gap (a run of one pass has no such pass).
         averaged = 1 if iterate.k == 1 else iterate.k - 1
         paths = reprice_paths(context.paths.average(averaged), link_flows)
         if min_path_share:
-            paths, report = _prune_paths(paths, min_path_share)
+            paths, pruned = _prune_paths(paths, min_path_share)
         if path_ids == "id":
             paths = paths_to_ids(paths, context.links)
     return {
         "link_flows": link_flows,
-        "report": report,
+        "report": MSAReport(
+            stop=iterate.stop or "max_iterations",
+            gap_history=tuple(gap_history),
+            **pruned,
+        ),
         "skims": context.skims(context.cost_model.cost(flows)),
         "unassigned": context.unassigned,
         "paths": paths,
-        "gap_history": tuple(gap_history),
         "iterations": iterate.k,
         "relative_gap": iterate.gap,
         "capacity": "soft",
@@ -1307,7 +1348,7 @@ def _unconverged_message(iterate: _MSAIterate, target_gap: float) -> str:
     return (
         f"msa stopped after {passes} {reached}; {budget}. "
         "Raise max_iterations or relax target_gap; "
-        "provenance.relative_gap and gap_history record what was reached."
+        "provenance.relative_gap and report.gap_history record what was reached."
     )
 
 

@@ -41,6 +41,13 @@ the versioning policy in the documentation).
   (also with `reroute="reassign"`); `link_flows` is now a property built
   when first read, and its constructor takes `link_flow_changes` in place of
   `link_flows`.
+- **Typed reports:** `AssignmentResult.report` is a `LoadingReport`
+  (`flow_below_tolerance`, `flow_at_max_rounds`, `stopped`) for
+  `"sequential"` and `"congestion"`, an `MSAReport` (`stop`,
+  `gap_history`, `paths_dropped`, `path_flow_moved`) for `"msa"`, and
+  `None` for reloaded tables, instead of a dict. `AssignmentResult.gap_history`
+  moved to `report.gap_history`. `MSAReport.stop` is new: why the run
+  ended (`"converged"`, `"max_iterations"` or `"time_limit"`).
 
 ### Removed
 

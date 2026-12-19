@@ -1,7 +1,13 @@
 """Transport flow model: network assignment and disruption analysis."""
 
 from . import datasets, io
-from .assignment import AssignmentResult, Provenance, assign
+from .assignment import (
+    AssignmentResult,
+    LoadingReport,
+    MSAReport,
+    Provenance,
+    assign,
+)
 from .config import RunConfig, load_config
 from .constraints import (
     aggregate_od,
@@ -46,6 +52,8 @@ __all__ = [
     "LinkCostModel",
     "LinkDelta",
     "LinkPathIndex",
+    "LoadingReport",
+    "MSAReport",
     "Network",
     "Provenance",
     "PruneReport",

@@ -3,7 +3,7 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from transport_flow_model import Demand, Network, assign
+from transport_flow_model import Demand, LoadingReport, Network, assign
 from transport_flow_model.assignment import link_flows_table
 
 
@@ -238,7 +238,7 @@ def test_provenance_recorded(links, od):
     assert provenance.wall_time_s > 0
     assert provenance.package_version
     assert provenance.core_version
-    assert result.gap_history == ()
+    assert result.report == LoadingReport()
 
 
 def test_unknown_method_raises(links, od):

@@ -166,13 +166,14 @@ callback, stops the run after the current round.
 [{'round': 1, 'pairs_pending': 1, 'flow_loaded': 2.0}]
 
 Three options bound the rounds. Demand they leave out is reported in
-``result.unassigned`` and totalled in ``result.report``:
+``result.unassigned`` and totalled in ``result.report``, a
+:class:`~transport_flow_model.LoadingReport`:
 
 - ``max_rounds`` stops after that many rounds
-  (``report["flow_at_max_rounds"]``).
+  (``report.flow_at_max_rounds``).
 - ``residual_tolerance`` stops carrying a pair's remainder once it is at
   most that share of the pair's demand, and ``min_residual_flow`` once it is
-  at most that flow (``report["flow_below_tolerance"]``). Thin demand, as
+  at most that flow (``report.flow_below_tolerance``). Thin demand, as
   from a gravity or radiation model on fine zones, otherwise keeps tiny
   remainders in play for many rounds.
 

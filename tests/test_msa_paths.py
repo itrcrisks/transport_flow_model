@@ -101,10 +101,8 @@ def test_index_paths_and_pruning(siouxfalls):
 
     pruned = _msa(network, demand, max_iterations=40, min_path_share=0.2)
     assert pruned.paths.num_rows < by_id.paths.num_rows
-    assert (
-        pruned.report["paths_dropped"] == by_id.paths.num_rows - pruned.paths.num_rows
-    )
-    assert pruned.report["path_flow_moved"] > 0
+    assert pruned.report.paths_dropped == by_id.paths.num_rows - pruned.paths.num_rows
+    assert pruned.report.path_flow_moved > 0
     assert pc.sum(pruned.paths["flow"]).as_py() == pytest.approx(
         pc.sum(by_id.paths["flow"]).as_py()
     )

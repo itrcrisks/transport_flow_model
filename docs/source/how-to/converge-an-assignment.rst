@@ -35,7 +35,7 @@ screening budget:
 ...     warnings.simplefilter("always")
 ...     screening = assign(network, demand, "msa", max_iterations=50)
 >>> print(str(caught[0].message))
-msa stopped after 50 passes at relative gap 1.573e-02, above the target 1.000e-04; max_iterations reached. Raise max_iterations or relax target_gap; provenance.relative_gap and gap_history record what was reached.
+msa stopped after 50 passes at relative gap 1.573e-02, above the target 1.000e-04; max_iterations reached. Raise max_iterations or relax target_gap; provenance.relative_gap and report.gap_history record what was reached.
 
 Either raise ``max_iterations``, relax ``target_gap``, or — if a screening
 run is what you wanted — silence the warning deliberately:
@@ -52,10 +52,10 @@ To fail loudly instead, promote it to an error with
 Choose a budget from the gap history
 ------------------------------------
 
-``gap_history`` records the trajectory, which is how you pick a budget
+``report.gap_history`` records the trajectory, which is how you pick a budget
 without guessing:
 
->>> [f"{gap:.3e}" for gap in screening.gap_history[:3]]
+>>> [f"{gap:.3e}" for gap in screening.report.gap_history[:3]]
 ['8.821e+00', '1.474e+00', '9.609e-01']
 
 Cap the wall clock instead
