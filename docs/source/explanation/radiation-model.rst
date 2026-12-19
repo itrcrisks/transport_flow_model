@@ -117,7 +117,7 @@ Cost
 ----
 
 Computing the model takes two steps. The impedance step runs Dijkstra from
-each distinct zone node (igraph, in batches), :math:`O(Z \times N \log N)`
+each distinct zone node (the Rust core's skim, in batches), :math:`O(Z \times N \log N)`
 for :math:`Z` zones and :math:`N` nodes. The radiation step sorts once per
 origin over the dense matrix, :math:`O(Z^2 \log Z)` in time and :math:`O(Z^2)`
 in memory. Each dense matrix needs :math:`8 Z^2` bytes (50 MB at 2,500 zones),

@@ -70,6 +70,8 @@ the versioning policy in the documentation).
   `compute_losses`. Use `Network`, `Demand`, `assign` and `disrupt`.
   geopandas is no longer a dependency. `io.TNTPInstance.network` is now a
   `Network` and `io.TNTPInstance.od` a pandas DataFrame of trips.
+- **igraph is no longer a dependency:** `RadiationModel.impedance_matrix`
+  computes its zone distances with the Rust core's skim (same distances).
 - `core.disrupt`, `core.shortest_paths_from` and
   `core.PreparedDisruption.scenario`: use `disrupt`, `core.skim` and
   `core.PreparedDisruption.sweep`.

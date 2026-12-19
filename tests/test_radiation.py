@@ -553,3 +553,30 @@ def test_alpha_validation():
         radiation_probabilities(d, np.ones(2), alpha=0.0)
     with pytest.raises(ValueError):
         radiation_probabilities(d, np.ones(2), alpha=0.5, normalisation="finite")
+
+
+def test_impedance_matrix_by_hand():
+    """Shortest-path costs between zone nodes: repeats, unreachable pairs,
+    missing costs (counted as 1) and integer node ids, in small batches."""
+    links = pd.DataFrame(
+        {
+            "edge_from": [1, 2, 1, 7],
+            "edge_to": [2, 3, 3, 8],
+            "edge_id": ["a", "b", "c", "d"],
+            "cost": [1.0, None, 5.0, 2.0],
+        }
+    )
+    rad = RadiationModel(Network(links))
+    inf = np.inf
+    np.testing.assert_array_equal(
+        rad.impedance_matrix([1, 3, 7, 1], directed=True, chunk_size=2),
+        [
+            [0.0, 2.0, inf, 0.0],
+            [inf, 0.0, inf, inf],
+            [inf, inf, 0.0, inf],
+            [0.0, 2.0, inf, 0.0],
+        ],
+    )
+    np.testing.assert_array_equal(rad.impedance_matrix([3, 8, 1])[0], [0.0, inf, 2.0])
+    with pytest.raises(ValueError, match="not found in network"):
+        rad.impedance_matrix([1, 99])
