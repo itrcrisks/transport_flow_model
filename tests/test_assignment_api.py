@@ -5,8 +5,6 @@ import pytest
 
 from transport_flow_model import Demand, Network, assign
 from transport_flow_model.assignment import link_flows_table
-from transport_flow_model.model import OD
-from transport_flow_model.model import Network as LegacyNetwork
 
 
 @pytest.fixture
@@ -30,43 +28,6 @@ def od():
             "destination_id": ["B", "C", "D"],
             "value": [30.0, 90.0, 100.0],
         }
-    )
-
-
-def test_sequential_matches_legacy_allocate(links, od):
-    result = assign(
-        Network(links),
-        Demand(od),
-        "sequential",
-        include_paths=True,
-        capacity_constrained=True,
-        directed=True,
-    )
-    legacy = LegacyNetwork(links).allocate(
-        OD(od.rename(columns={"value": "flow"})),
-        capacity_constrained=True,
-        directed=True,
-    )
-
-    pd.testing.assert_frame_equal(
-        result.paths.to_pandas().assign(edge_path=lambda d: d.edge_path.map(list)),
-        legacy.od_flows.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
-    pd.testing.assert_frame_equal(
-        result.unassigned.to_pandas()
-        .drop(columns="reason")
-        .rename(columns={"value": "flow"}),
-        legacy.unassigned_od.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
-    pd.testing.assert_frame_equal(
-        result.link_flows.to_pandas(),
-        legacy.network_flows.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
     )
 
 

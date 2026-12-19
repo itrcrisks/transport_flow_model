@@ -44,7 +44,6 @@ from transport_flow_model.classes import class_shares, collapse_classes, split_b
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
-    INDEX_PATH,
     path_column,
     path_columns,
     sum_link_attributes,
@@ -380,47 +379,60 @@ def disrupt(
             },
             directed=bool(base.provenance.options.get("directed", True)),
         )
-    # Resolve every scenario first so that invalid scenarios fail early.
-    changes = [(scenario, _resolve_changes(scenario, links)) for scenario in scenarios]
-    # Parse the network and the baseline paths once: neither depends on which
-    # links a scenario removes or reprices, and the path table is usually much
-    # the larger of the two, so re-reading it per scenario dominates a long run.
-    prepared = core.prepare_disruption(links, base_paths)
-    edge_ids = links["edge_id"].combine_chunks()
-    flows = links["flow"]
-
     results = []
     skipped = []
-    for scenario, (removed, new_costs) in changes:
-        touched = removed + _edge_ids_at(links, new_costs)
-        if skip_unaffected and not _affects_flow(edge_ids, flows, touched):
-            skipped.append(scenario)
-            continue
-        if reassigner is not None:
+    if reassigner is not None:
+        changes = [
+            (scenario, _resolve_changes(scenario, links)) for scenario in scenarios
+        ]
+        edge_ids = links["edge_id"].combine_chunks()
+        for scenario, (removed, new_costs) in changes:
             if new_costs:
                 raise NotImplementedError(
                     f'Scenario {scenario.id!r} changes link costs; reroute="reassign" '
                     "only supports removals, since the cost model sets link costs"
                 )
-            result = ScenarioResult(
-                scenario=scenario, **reassigner.evaluate(removed), repriced=None
+            if skip_unaffected and not _affects_flow(edge_ids, links["flow"], removed):
+                skipped.append(scenario)
+                continue
+            results.append(
+                ScenarioResult(scenario=scenario, **reassigner.evaluate(removed))
             )
-        else:
-            result = _evaluate(
-                prepared,
-                links,
-                base_paths,
-                scenario,
-                removed,
-                new_costs,
-                reroute_changed,
-                options,
+    else:
+        run = _run_engine(
+            links,
+            base_paths,
+            scenarios,
+            measures=(),
+            capacity_constrained=bool(options["capacity_constrained"]),
+            directed=bool(options.get("directed", True)),
+            reroute_changed=reroute_changed,
+            skip_unaffected=skip_unaffected,
+            detail=True,
+            threads=None,
+        )
+        for scenario, core_scenario, evaluated, tables in zip(
+            scenarios, run.core_scenarios, run.summary["evaluated"], run.details
+        ):
+            if not evaluated:
+                skipped.append(scenario)
+                continue
+            results.append(
+                ScenarioResult(
+                    scenario=scenario,
+                    rerouted=tables.rerouted,
+                    isolated=tables.isolated,
+                    link_flows=_scenario_link_flows(
+                        links, core_scenario, tables.link_flow_changes
+                    ),
+                    losses=tables.losses,
+                    repriced=tables.repriced,
+                )
             )
-        if path_attributes:
-            result = _with_path_attributes(result, path_attributes)
-        if shares is not None:
-            result = _split_result(result, shares, base.classes)
-        results.append(result)
+    if path_attributes:
+        results = [_with_path_attributes(r, path_attributes) for r in results]
+    if shares is not None:
+        results = [_split_result(r, shares, base.classes) for r in results]
     return DisruptionResults(
         base=base,
         results=tuple(results),
@@ -510,28 +522,12 @@ def sweep(
     if base.paths is None:
         raise ValueError("base assignment must include paths (include_paths=True)")
     links = _links_with_base_flow(network, base)
-    missing = [name for name in measures if name not in links.column_names]
-    if missing:
-        raise ValueError(f"measures not in the network's link attributes: {missing}")
-    measure_values = [
-        np.asarray(
-            pc.fill_null(pc.cast(links[name], pa.float64()), 0.0).to_numpy(
-                zero_copy_only=False
-            ),
-            dtype=float,
-        )
-        for name in measures
-    ]
-    edge_ids = links["edge_id"]
-    core_scenarios = [
-        _sweep_scenario(scenario, links, measures, measure_values)
-        for scenario in scenarios
-    ]
     base_paths, shares = _pair_level_paths(base)
-    prepared = core.prepare_disruption(links, base_paths)
-    result = prepared.sweep(
-        core_scenarios,
-        measures=measure_values,
+    run = _run_engine(
+        links,
+        base_paths,
+        scenarios,
+        measures=measures,
         capacity_constrained=_hard_capacity(base, capacity_constrained),
         directed=directed,
         reroute_changed=reroute_changed,
@@ -539,7 +535,7 @@ def sweep(
         detail=detail,
         threads=threads,
     )
-    columns = result["summary"]
+    columns = run.summary
     summary = pa.table(
         {
             "scenario_id": [scenario.id for scenario in scenarios],
@@ -561,61 +557,149 @@ def sweep(
         }
     )
     details = None
-    if detail:
-        details = {
-            scenario.id: ScenarioDetail(
-                rerouted=as_float64(
-                    tables["rerouted_flows"].select(
-                        path_columns(tables["rerouted_flows"])
-                    )
-                ),
-                isolated=as_float64(
-                    tables["isolated_od"].select(
-                        ["origin_id", "destination_id", "flow", "reason"]
-                    )
-                ).rename_columns(["origin_id", "destination_id", "value", "reason"]),
-                losses=as_float64(
-                    tables["losses"].select(list(LOSS_COLUMNS)),
-                    columns=(
-                        "flow",
-                        "initial_cost",
-                        "disrupted_cost",
-                        "rerouting_loss",
-                    ),
-                ),
-                repriced=as_float64(
-                    tables["repriced"].select(path_columns(tables["repriced"]))
-                ),
-                link_flow_changes=pa.table(
-                    {
-                        "edge_id": edge_ids.take(
-                            pa.array(tables["link_positions"], pa.int64())
-                        ),
-                        "flow_change": pa.array(
-                            tables["link_flow_changes"], pa.float64()
-                        ),
-                    }
-                ),
-            )
-            for scenario, tables in zip(scenarios, result["details"])
-        }
-        if path_attributes:
-            details = {
-                scenario.id: _detail_with_path_attributes(
-                    details[scenario.id],
+    if run.details is not None:
+        details = {}
+        for scenario, core_scenario, detail_tables in zip(
+            scenarios, run.core_scenarios, run.details
+        ):
+            if path_attributes:
+                detail_tables = _detail_with_path_attributes(
+                    detail_tables,
                     links,
                     path_attributes,
                     _attribute_overrides(core_scenario, measures),
                 )
-                for scenario, core_scenario in zip(scenarios, core_scenarios)
-            }
-        if shares is not None:
-            details = {
-                scenario_id: _split_result(detail, shares, base.classes)
-                for scenario_id, detail in details.items()
-            }
+            if shares is not None:
+                detail_tables = _split_result(detail_tables, shares, base.classes)
+            details[scenario.id] = detail_tables
     return SweepResult(
         summary=summary, details=details, wall_time_s=time.perf_counter() - start
+    )
+
+
+@dataclass
+class _EngineRun:
+    """One run of the Rust disruption engine over a list of scenarios."""
+
+    links: pa.Table
+    core_scenarios: list[dict[str, Any]]
+    summary: Mapping[str, Any]
+    details: list[ScenarioDetail] | None
+
+
+def _run_engine(
+    links: pa.Table,
+    base_paths: pa.Table,
+    scenarios: Sequence[Scenario],
+    *,
+    measures: Sequence[str],
+    capacity_constrained: bool,
+    directed: bool,
+    reroute_changed: bool,
+    skip_unaffected: bool,
+    detail: bool,
+    threads: int | None,
+) -> _EngineRun:
+    """Evaluate ``scenarios`` in parallel in the Rust engine, the one place
+    fixed-cost rerouting is computed (for both :func:`disrupt` and
+    :func:`sweep`)."""
+    missing = [name for name in measures if name not in links.column_names]
+    if missing:
+        raise ValueError(f"measures not in the network's link attributes: {missing}")
+    measure_values = [
+        np.asarray(
+            pc.fill_null(pc.cast(links[name], pa.float64()), 0.0).to_numpy(
+                zero_copy_only=False
+            ),
+            dtype=float,
+        )
+        for name in measures
+    ]
+    core_scenarios = [
+        _sweep_scenario(scenario, links, measures, measure_values)
+        for scenario in scenarios
+    ]
+    prepared = core.prepare_disruption(links, base_paths)
+    result = prepared.sweep(
+        core_scenarios,
+        measures=measure_values,
+        capacity_constrained=capacity_constrained,
+        directed=directed,
+        reroute_changed=reroute_changed,
+        skip_unaffected=skip_unaffected,
+        detail=detail,
+        threads=threads,
+    )
+    details = None
+    if detail:
+        edge_ids = links["edge_id"]
+        details = [
+            _detail_from_tables(tables, edge_ids) for tables in result["details"]
+        ]
+    return _EngineRun(links, core_scenarios, result["summary"], details)
+
+
+def _detail_from_tables(tables: Mapping[str, Any], edge_ids: Any) -> ScenarioDetail:
+    """A scenario's tables from the engine, in the package's result schemas."""
+    loss_columns = ("flow", "initial_cost", "disrupted_cost", "rerouting_loss")
+    return ScenarioDetail(
+        rerouted=as_float64(
+            tables["rerouted_flows"].select(path_columns(tables["rerouted_flows"]))
+        ),
+        isolated=as_float64(
+            tables["isolated_od"].select(
+                ["origin_id", "destination_id", "flow", "reason"]
+            )
+        ).rename_columns(["origin_id", "destination_id", "value", "reason"]),
+        losses=as_float64(
+            tables["losses"].select(list(LOSS_COLUMNS)), columns=loss_columns
+        ),
+        repriced=as_float64(
+            tables["repriced"].select(path_columns(tables["repriced"]))
+        ),
+        link_flow_changes=pa.table(
+            {
+                "edge_id": edge_ids.take(
+                    pa.array(tables["link_positions"], pa.int64())
+                ),
+                "flow_change": pa.array(tables["link_flow_changes"], pa.float64()),
+            }
+        ),
+    )
+
+
+def _scenario_link_flows(
+    links: pa.Table, core_scenario: Mapping[str, Any], changes: pa.Table
+) -> pa.Table:
+    """The scenario's link table: changed costs, and the baseline flow plus
+    the flow changes."""
+    edge_ids = links["edge_id"].combine_chunks()
+    table = links
+    if core_scenario["cost_edges"]:
+        positions = pc.index_in(
+            pa.array(core_scenario["cost_edges"], edge_ids.type), value_set=edge_ids
+        ).to_pylist()
+        costs = _base_costs(links).copy()
+        for position, value in zip(positions, core_scenario["cost_values"]):
+            costs[position] = value
+        column = pa.array(costs, pa.float64())
+        if "cost" in table.column_names:
+            table = table.set_column(table.column_names.index("cost"), "cost", column)
+        else:
+            table = table.append_column("cost", column)
+    flows = np.asarray(
+        pc.fill_null(pc.cast(links["flow"], pa.float64()), 0.0).to_numpy(
+            zero_copy_only=False
+        ),
+        dtype="float64",
+    ).copy()
+    if changes.num_rows:
+        positions = np.asarray(pc.index_in(changes["edge_id"], value_set=edge_ids))
+        flows[positions] += changes["flow_change"].to_numpy()
+    return table.set_column(
+        table.column_names.index("flow"),
+        "flow",
+        pa.array(np.maximum(flows, 0.0), pa.float64()),
     )
 
 
@@ -660,8 +744,9 @@ def _sweep_scenario(
     unsupported = [d for d in scenario.deltas if d.attribute not in allowed]
     if unsupported:
         raise NotImplementedError(
-            f"Scenario {scenario.id!r} changes {unsupported[0].attribute!r}, which "
-            "is neither cost nor one of the sweep's measures"
+            f"Scenario {scenario.id!r} changes {unsupported[0].attribute!r}; "
+            "scenarios can remove links and change their cost, or a measure "
+            "named in sweep(measures=...)"
         )
     cost_only = dataclasses.replace(
         scenario, deltas=tuple(d for d in scenario.deltas if d.attribute == "cost")
@@ -748,52 +833,6 @@ def _with_path_attributes(
     )
 
 
-def _evaluate(
-    prepared: core.PreparedDisruption,
-    links: pa.Table,
-    paths: pa.Table,
-    scenario: Scenario,
-    removed: list[Any],
-    new_costs: Mapping[int, float],
-    reroute_changed: bool,
-    options: Mapping[str, Any],
-) -> ScenarioResult:
-    scenario_links = _with_costs(links, new_costs)
-    changed = _edge_ids_at(links, new_costs)
-    result = prepared.scenario(
-        removed,
-        capacity_constrained=bool(options["capacity_constrained"]),
-        directed=bool(options.get("directed", True)),
-        reroute_edges=changed if reroute_changed and changed else None,
-        costs=_base_costs(scenario_links).tolist() if new_costs else None,
-    )
-    rerouted = as_float64(
-        result["rerouted_flows"].select(path_columns(result["rerouted_flows"]))
-    )
-    isolated = as_float64(
-        result["isolated_od"].select(["origin_id", "destination_id", "flow", "reason"])
-    ).rename_columns(["origin_id", "destination_id", "value", "reason"])
-    losses = result["losses"].select(list(LOSS_COLUMNS))
-    if new_costs and not reroute_changed:
-        repriced, _ = _repriced_paths(links, paths, removed, new_costs)
-    else:
-        repriced, _ = paths.select(path_columns(paths)).slice(0, 0), None
-    if repriced.num_rows:
-        losses = _add_repriced_losses(losses, repriced, paths)
-    losses = as_float64(
-        losses,
-        columns=("flow", "initial_cost", "disrupted_cost", "rerouting_loss"),
-    )
-    return ScenarioResult(
-        scenario=scenario,
-        rerouted=rerouted,
-        isolated=isolated,
-        link_flows=link_flows_table(scenario_links, result["network_flows"]),
-        losses=losses,
-        repriced=as_float64(repriced),
-    )
-
-
 def _resolve_changes(
     scenario: Scenario, links: pa.Table
 ) -> tuple[list[Any], dict[int, float]]:
@@ -859,180 +898,6 @@ def _with_costs(links: pa.Table, new_costs: Mapping[int, float]) -> pa.Table:
 
 def _edge_ids_at(links: pa.Table, positions: Iterable[int]) -> list[Any]:
     return links["edge_id"].take(pa.array(sorted(positions), pa.int64())).to_pylist()
-
-
-def _repriced_paths(
-    links: pa.Table,
-    paths: pa.Table,
-    removed: list[Any],
-    new_costs: Mapping[int, float],
-) -> tuple[pa.Table, np.ndarray]:
-    """Baseline paths that use a changed link but no removed link, with
-    ``cost`` the baseline cost plus the cost changes along the path; also
-    returns their baseline costs."""
-    n_paths = paths.num_rows
-    if n_paths == 0:
-        return paths.select(path_columns(paths)), np.zeros(0)
-    column = path_column(paths)
-    edge_paths = paths[column].combine_chunks()
-    path_links = pc.list_flatten(edge_paths)
-    parents = np.asarray(pc.list_parent_indices(edge_paths).to_numpy(), dtype=np.int64)
-    if column == INDEX_PATH:
-        positions = pc.cast(path_links, pa.int64())
-    else:
-        positions = pc.index_in(path_links, links["edge_id"])
-    positions = np.asarray(
-        pc.fill_null(positions, -1).to_numpy(zero_copy_only=False), dtype=np.int64
-    )
-    known = positions >= 0
-    parents, positions = parents[known], positions[known]
-
-    base_costs = _base_costs(links)
-    cost_change = np.zeros(links.num_rows)
-    is_changed = np.zeros(links.num_rows)
-    for position, cost in new_costs.items():
-        cost_change[position] = cost - base_costs[position]
-        is_changed[position] = 1.0
-    is_removed = np.zeros(links.num_rows)
-    if removed:
-        try:
-            removed_ids = pa.array(removed, type=links["edge_id"].type)
-        except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError, ValueError):
-            removed_ids = None  # the core has already rejected mismatched ids
-        if removed_ids is not None:
-            mask = pc.is_in(links["edge_id"], value_set=removed_ids)
-            is_removed = np.asarray(mask.to_numpy(zero_copy_only=False), dtype=float)
-
-    def per_path(weights: np.ndarray) -> np.ndarray:
-        return np.bincount(parents, weights=weights[positions], minlength=n_paths)
-
-    keep = (per_path(is_changed) > 0) & ~(per_path(is_removed) > 0)
-    delta = per_path(cost_change)[keep]
-    kept = paths.filter(pa.array(keep)).select(path_columns(paths))
-    initial_cost = np.asarray(
-        pc.cast(kept["cost"], pa.float64()).to_numpy(zero_copy_only=False), dtype=float
-    )
-    kept = kept.set_column(
-        kept.column_names.index("cost"),
-        "cost",
-        pa.array(initial_cost + delta, type=pa.float64()),
-    )
-    return kept, initial_cost
-
-
-def _add_repriced_losses(
-    losses: pa.Table, repriced: pa.Table, base_paths: pa.Table
-) -> pa.Table:
-    """Add repriced paths to per-OD losses.
-
-    As for rerouted flows, a pair's ``initial_cost`` is its flow-weighted mean
-    baseline cost over all its baseline paths, its ``disrupted_cost`` the
-    flow-weighted mean over its rerouted and repriced paths, and its
-    ``rerouting_loss`` ``flow * (disrupted_cost - initial_cost)``. OD pairs
-    keep the order of ``losses``, then of ``repriced``.
-    """
-    n_losses = losses.num_rows
-    origin_type = losses.schema.field("origin_id").type
-    destination_type = losses.schema.field("destination_id").type
-    pair_means = _mean_cost_by_od(base_paths, origin_type, destination_type)
-    repriced_pairs = pa.table(
-        {
-            "origin_id": repriced["origin_id"].combine_chunks().cast(origin_type),
-            "destination_id": repriced["destination_id"]
-            .combine_chunks()
-            .cast(destination_type),
-            "order": pa.array(np.arange(repriced.num_rows)),
-        }
-    )
-    repriced_initial = (
-        repriced_pairs.join(pair_means, ["origin_id", "destination_id"])
-        .sort_by("order")["mean_cost"]
-        .combine_chunks()
-    )
-    flows = _float_concat(losses["flow"], repriced["flow"])
-    disrupted = _float_concat(losses["disrupted_cost"], repriced["cost"])
-    rows = pa.table(
-        {
-            "origin_id": pa.concat_arrays(
-                [
-                    losses["origin_id"].combine_chunks().cast(origin_type),
-                    repriced_pairs["origin_id"].combine_chunks(),
-                ]
-            ),
-            "destination_id": pa.concat_arrays(
-                [
-                    losses["destination_id"].combine_chunks().cast(destination_type),
-                    repriced_pairs["destination_id"].combine_chunks(),
-                ]
-            ),
-            "flow": flows,
-            "initial_cost": _float_concat(losses["initial_cost"], repriced_initial),
-            "flow_cost": pc.multiply(flows, disrupted),
-            "order": pa.array(np.arange(n_losses + repriced.num_rows)),
-        }
-    )
-    grouped = (
-        rows.group_by(["origin_id", "destination_id"], use_threads=False)
-        .aggregate(
-            [
-                ("flow", "sum"),
-                # Every row of a pair carries the pair's mean baseline cost.
-                ("initial_cost", "max"),
-                ("flow_cost", "sum"),
-                ("order", "min"),
-            ]
-        )
-        .sort_by("order_min")
-    )
-    flow = grouped["flow_sum"]
-    initial = grouped["initial_cost_max"]
-    disrupted = pc.divide(grouped["flow_cost_sum"], flow)
-    return pa.table(
-        {
-            "origin_id": grouped["origin_id"],
-            "destination_id": grouped["destination_id"],
-            "flow": flow,
-            "initial_cost": initial,
-            "disrupted_cost": disrupted,
-            "rerouting_loss": pc.multiply(flow, pc.subtract(disrupted, initial)),
-        }
-    )
-
-
-def _mean_cost_by_od(
-    paths: pa.Table, origin_type: pa.DataType, destination_type: pa.DataType
-) -> pa.Table:
-    """Each OD pair's flow-weighted mean path cost (``mean_cost``)."""
-    flow = pc.cast(paths["flow"], pa.float64())
-    cost = pc.cast(paths["cost"], pa.float64())
-    grouped = (
-        pa.table(
-            {
-                "origin_id": paths["origin_id"].cast(origin_type),
-                "destination_id": paths["destination_id"].cast(destination_type),
-                "flow": flow,
-                "flow_cost": pc.multiply(flow, cost),
-            }
-        )
-        .group_by(["origin_id", "destination_id"], use_threads=False)
-        .aggregate([("flow", "sum"), ("flow_cost", "sum")])
-    )
-    return pa.table(
-        {
-            "origin_id": grouped["origin_id"],
-            "destination_id": grouped["destination_id"],
-            "mean_cost": pc.divide(grouped["flow_cost_sum"], grouped["flow_sum"]),
-        }
-    )
-
-
-def _float_concat(*columns: pa.Array | pa.ChunkedArray) -> pa.Array:
-    arrays = []
-    for column in columns:
-        if isinstance(column, pa.ChunkedArray):
-            column = column.combine_chunks()
-        arrays.append(pc.cast(column, pa.float64()))
-    return pa.concat_arrays(arrays)
 
 
 def _links_with_base_flow(network: Network, base: AssignmentResult) -> pa.Table:

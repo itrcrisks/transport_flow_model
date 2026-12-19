@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from transport_flow_model.model import OD, Network
+from transport_flow_model.network import Network
 
 #: Link attribute columns in TNTP column order.
 TNTP_NET_COLUMNS = (
@@ -72,7 +72,9 @@ class TNTPInstance:
     """A parsed TNTP problem: network, demand and instance metadata."""
 
     network: Network
-    od: OD | None
+    #: The trip matrix, one row per OD pair (``origin_id``,
+    #: ``destination_id``, ``flow``), or None without a trips file.
+    od: pd.DataFrame | None
     n_zones: int
     n_nodes: int
     first_thru_node: int
@@ -100,9 +102,10 @@ def read_tntp(
 ) -> TNTPInstance:
     """Read a TNTP network (and optionally its trip matrix).
 
-    Returns a :class:`TNTPInstance` whose ``network`` is ready for
-    :meth:`Network.allocate` (``cost`` set to free-flow time) and whose ``od``
-    holds the trip matrix as sparse origin/destination/flow rows.
+    Returns a :class:`TNTPInstance` whose ``network`` is a
+    :class:`~transport_flow_model.Network` (``cost`` set to free-flow time)
+    and whose ``od`` holds the trip matrix as sparse origin/destination/flow
+    rows (a pandas DataFrame).
 
     When ``split_centroids`` is true (the default) and the instance declares
     ``<FIRST THRU NODE>`` greater than 1, centroid nodes are split so that
@@ -137,7 +140,7 @@ def read_tntp(
             od_data.loc[remap, "destination_id"] += centroid_offset
 
     network = Network(_network_frame(links))
-    od = OD(od_data) if od_data is not None else None
+    od = od_data.reset_index(drop=True) if od_data is not None else None
     return TNTPInstance(
         network=network,
         od=od,

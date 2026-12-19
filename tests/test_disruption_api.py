@@ -8,11 +8,8 @@ from transport_flow_model import (
     LinkDelta,
     Network,
     Scenario,
-    assign,
     disrupt,
 )
-from transport_flow_model.model import Network as LegacyNetwork
-from transport_flow_model.model import ODFlows
 
 
 @pytest.fixture
@@ -53,51 +50,6 @@ def test_scenario_remove_links():
     scenario = Scenario.remove_links("s1", ["XX", "YY"], hazard="flood")
     assert scenario.removed_links == ("XX", "YY")
     assert scenario.metadata == {"hazard": "flood"}
-
-
-def test_disrupt_matches_legacy(links, od):
-    network = Network(links)
-    demand = Demand(od)
-    base = assign(network, demand, include_paths=True, capacity_constrained=True)
-    results = disrupt(
-        network,
-        [Scenario.remove_links("ZZ", ["ZZ"])],
-        base=base,
-        capacity_constrained=True,
-    )
-    (result,) = results.results
-
-    legacy_paths = base.paths.to_pandas().assign(
-        edge_path=lambda d: d.edge_path.map(list)
-    )
-    legacy_network = LegacyNetwork(base.link_flows.to_pandas())
-    legacy = legacy_network.disrupt(
-        ODFlows(legacy_paths),
-        failed_edges=["ZZ"],
-        capacity_constrained=True,
-        directed=True,
-    )
-
-    pd.testing.assert_frame_equal(
-        result.rerouted.to_pandas().assign(edge_path=lambda d: d.edge_path.map(list)),
-        legacy.rerouted_flows.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
-    pd.testing.assert_frame_equal(
-        result.isolated.to_pandas()
-        .drop(columns="reason")
-        .rename(columns={"value": "flow"}),
-        legacy.isolated_od.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
-    pd.testing.assert_frame_equal(
-        result.losses.to_pandas(),
-        legacy.losses.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
 
 
 def test_disrupt_computes_base_from_demand(links, od):
@@ -161,7 +113,7 @@ def test_summary_table(links, od):
 
 def test_non_removal_deltas_not_implemented(links, od):
     scenario = Scenario("s1", (LinkDelta("XX", "capacity", scale=0.5),))
-    with pytest.raises(NotImplementedError, match="non-removal"):
+    with pytest.raises(NotImplementedError, match="changes 'capacity'"):
         disrupt(Network(links), [scenario], Demand(od))
 
 

@@ -10,7 +10,7 @@ import geopandas as gpd
 import osmnx as ox
 import pandas as pd
 
-from transport_flow_model.model import OD, Network
+from transport_flow_model import Demand, Network, assign
 from transport_flow_model.radiation import RadiationModel
 
 DEFAULT_PLACE = "West Yorkshire, England, United Kingdom"
@@ -508,9 +508,9 @@ def build_failure_set(
     network_csv_path: Path,
     od_matrix: pd.DataFrame,
 ) -> pd.DataFrame:
-    network = Network.from_csv(
-        network_csv_path,
-        {
+    network = Network(
+        pd.read_csv(network_csv_path),
+        columns={
             "from_id": "edge_from",
             "to_id": "edge_to",
             "id": "edge_id",
@@ -519,17 +519,17 @@ def build_failure_set(
         },
     )
     for row in od_matrix.itertuples(index=False):
-        od = OD(
+        demand = Demand(
             pd.DataFrame(
                 {
                     "origin_id": [row.origin_id],
                     "destination_id": [row.destination_id],
-                    "flow": [row.tons],
+                    "value": [row.tons],
                 }
             )
         )
-        allocation = network.allocate(od, capacity_constrained=False, directed=True)
-        od_flows = allocation.od_flows.to_dataframe()
+        allocation = assign(network, demand, include_paths=True, directed=True)
+        od_flows = allocation.paths.to_pandas()
         if not od_flows.empty and od_flows.loc[0, "edge_path"]:
             return pd.DataFrame({"edge_id": [od_flows.loc[0, "edge_path"][0]]})
 

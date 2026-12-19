@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from transport_flow_model.model import Network
+from transport_flow_model import Network
 from transport_flow_model.radiation import (
     RadiationModel,
     radiation_flows,

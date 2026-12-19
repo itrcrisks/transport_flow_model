@@ -77,7 +77,7 @@ class Network:
     def from_tntp(cls, net: str | Path | Any) -> Network:
         """Build from a TNTP network file path or a parsed ``TNTPInstance``."""
         instance = _tntp_instance(net)
-        return cls(instance.network.to_dataframe(copy=False))
+        return instance.network
 
     def to_table(self) -> pa.Table:
         """The canonical link table (topology and attribute columns)."""

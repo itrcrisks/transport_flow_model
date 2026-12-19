@@ -88,17 +88,6 @@ Benchmark datasets
 .. automodule:: transport_flow_model.datasets
    :members:
 
-Legacy model classes (deprecated)
----------------------------------
-
-The tabular classes in :mod:`transport_flow_model.model` predate the v0
-API. They remain importable while functionality is ported, but new code
-should use the API above; see :doc:`versioning`.
-
-.. automodule:: transport_flow_model.model
-   :members: Network, OD, ODFlows, NetworkFlows, compute_losses
-   :no-index:
-
 OD constraints and validation
 -----------------------------
 

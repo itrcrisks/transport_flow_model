@@ -65,7 +65,7 @@ Load an instance as ``Network`` and ``OD`` objects with :func:`load_tntp`:
 >>> network = instance.network.to_dataframe()
 >>> list(network.columns)
 ['edge_from', 'edge_to', 'edge_id', 'capacity', 'cost', 'alpha', 'beta', 'length', 'speed', 'toll', 'link_type']
->>> float(instance.od.to_dataframe()["flow"].sum())
+>>> float(instance.od["flow"].sum())
 360600.0
 
 ``cost`` is the link free-flow time; ``alpha`` and ``beta`` are the BPR

@@ -3,6 +3,7 @@ import textwrap
 import pytest
 
 import transport_flow_model as tfm
+from transport_flow_model import Demand, assign
 from transport_flow_model.io import NETWORK_COLUMNS, read_tntp, read_tntp_flows
 
 
@@ -42,7 +43,7 @@ def test_siouxfalls_network(siouxfalls):
 
 
 def test_siouxfalls_demand_matches_published_total(siouxfalls):
-    od = siouxfalls.od.to_dataframe()
+    od = siouxfalls.od
     # <TOTAL OD FLOW> 360600.0 in SiouxFalls_trips.tntp
     assert od["flow"].sum() == pytest.approx(360600.0)
     assert len(od) == 528  # nonzero OD pairs
@@ -55,7 +56,7 @@ def test_siouxfalls_keep_zero_flows(siouxfalls_paths):
     instance = read_tntp(
         siouxfalls_paths["net"], siouxfalls_paths["trips"], keep_zero_flows=True
     )
-    assert len(instance.od.to_dataframe()) == 24 * 24
+    assert len(instance.od) == 24 * 24
 
 
 def test_siouxfalls_best_known_flows(siouxfalls_paths):
@@ -67,10 +68,11 @@ def test_siouxfalls_best_known_flows(siouxfalls_paths):
 
 
 def test_siouxfalls_allocates_all_demand(siouxfalls):
-    result = siouxfalls.network.allocate(siouxfalls.od)
-    assert result.unassigned_od.to_dataframe().empty
-    od_flows = result.od_flows.to_dataframe()
-    assert od_flows["flow"].sum() == pytest.approx(360600.0)
+    result = assign(
+        siouxfalls.network, Demand.from_tntp(siouxfalls), include_paths=True
+    )
+    assert result.unassigned.num_rows == 0
+    assert result.paths.to_pandas()["flow"].sum() == pytest.approx(360600.0)
 
 
 CENTROID_NET = textwrap.dedent(
@@ -127,7 +129,7 @@ def test_first_thru_node_splits_centroids(centroid_instance):
 
 
 def test_first_thru_node_remaps_destinations(centroid_instance):
-    od = centroid_instance.od.to_dataframe()
+    od = centroid_instance.od
     assert od["origin_id"].tolist() == [1, 2]
     assert od["destination_id"].tolist() == [2 + 4, 1 + 4]
     assert centroid_instance.zone_ids(od["destination_id"]).tolist() == [2, 1]
@@ -135,11 +137,11 @@ def test_first_thru_node_remaps_destinations(centroid_instance):
 
 def test_first_thru_node_allocation_avoids_centroids(centroid_instance):
     instance = centroid_instance
-    result = instance.network.allocate(instance.od)
-    assert result.unassigned_od.to_dataframe().empty
+    result = assign(instance.network, Demand.from_tntp(instance), include_paths=True)
+    assert result.unassigned.num_rows == 0
     network = instance.network.to_dataframe()
     edge_nodes = network.set_index("edge_id")[["edge_from", "edge_to"]]
-    for row in result.od_flows.to_dataframe().itertuples(index=False):
+    for row in result.paths.to_pandas().itertuples(index=False):
         interior = [
             edge_nodes.loc[edge_id, "edge_from"] for edge_id in row.edge_path[1:]
         ]

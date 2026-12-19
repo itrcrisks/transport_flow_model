@@ -72,7 +72,7 @@ class Demand:
             )
         if instance.od is None:
             raise ValueError("TNTPInstance has no trip matrix")
-        data = instance.od.to_dataframe(copy=True)
+        data = instance.od.copy()
         data["origin_zone"] = instance.zone_ids(data["origin_id"])
         data["destination_zone"] = instance.zone_ids(data["destination_id"])
         return cls(data, columns={"flow": "value"})

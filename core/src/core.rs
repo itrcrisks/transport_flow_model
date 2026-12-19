@@ -273,6 +273,7 @@ impl<'a> Graph<'a> {
         self.first_out.len() - 1
     }
 
+    #[cfg(test)]
     fn shortest_path(
         &self,
         origin: usize,
@@ -380,6 +381,7 @@ impl<'a> Graph<'a> {
         }
     }
 
+    #[cfg(test)]
     /// Least cost from `origin` to every node (infinite where unreachable).
     fn costs_from(&self, origin: usize) -> Vec<f64> {
         let mut buffers = SearchBuffers::new(self.node_count());
@@ -448,6 +450,7 @@ impl Route {
     }
 }
 
+#[cfg(test)]
 pub fn shortest_path(
     edges: &[Edge],
     origin: usize,
@@ -459,20 +462,6 @@ pub fn shortest_path(
     graph
         .shortest_path(origin, destination, residual_capacity)
         .map(|(path, cost)| (graph.edge_path_ids(&path), cost))
-}
-
-/// Return (node_id, cost) for every node reachable from `origin`.
-pub fn shortest_paths_from(edges: &[Edge], origin: usize, directed: bool) -> Vec<(usize, f64)> {
-    let graph = Graph::new(edges, directed);
-    if origin >= graph.node_count() {
-        return Vec::new();
-    }
-    graph
-        .costs_from(origin)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, cost)| cost.is_finite())
-        .collect()
 }
 
 /// Least-cost travel time for each `(origin, destination)` pair.
@@ -661,6 +650,7 @@ pub(crate) fn with_threads<R: Send>(threads: Option<usize>, body: impl FnOnce() 
     }
 }
 
+#[cfg(test)]
 pub fn disrupt(
     edges: &[Edge],
     existing_flows: &[OdFlow],
@@ -678,6 +668,7 @@ pub fn disrupt(
     )
 }
 
+#[cfg(test)]
 /// Like [`disrupt`], but flows whose path uses any of `reroute_edges` are
 /// also released and reallocated. Unlike failed edges, reroute edges stay
 /// available to the reallocation (e.g. links whose cost changed).

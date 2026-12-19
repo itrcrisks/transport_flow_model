@@ -47,8 +47,8 @@ chicago-sketch    2950      386     0.1132     0.0457       0.40x        29%
 It has not always been this way, and the reason is worth knowing before you
 add another call into the extension. :func:`relative_gap` used to loop in
 Python over unique origins calling
-:func:`transport_flow_model.core.shortest_paths_from`, and *every* call to
-that entry point re-reads the link table and rebuilds the graph — 85% of a
+a per-origin shortest-path entry point (since removed), and *every* call to
+it re-read the link table and rebuilt the graph — 85% of a
 call on chicago-sketch is parsing, not searching. The gap cost 0.47s there,
 three times an all-or-nothing pass. Asking for all the pairs in one call
 made it ten times faster.

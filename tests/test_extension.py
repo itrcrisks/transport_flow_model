@@ -6,6 +6,14 @@ import pytest
 from transport_flow_model import core
 
 
+def _scenario(prepared, failed):
+    """One fixed-cost scenario's tables from the disruption engine."""
+    result = prepared.sweep(
+        [{"failed": list(failed)}], detail=True, skip_unaffected=False
+    )
+    return result["details"][0]
+
+
 def test_extension_allocate():
     network = pd.DataFrame(
         {
@@ -53,7 +61,7 @@ def test_extension_disrupt():
         }
     )
 
-    result = core.disrupt(network, od_flows, [0], directed=True)
+    result = _scenario(core.prepare_disruption(network, od_flows), [0])
     rerouted_flows = result["rerouted_flows"].to_pandas()
     losses = result["losses"].to_pandas()
 
@@ -111,7 +119,7 @@ def test_extension_disrupt_string_failed_edges():
         }
     )
 
-    result = core.disrupt(network, od_flows, ["AB"], directed=True)
+    result = _scenario(core.prepare_disruption(network, od_flows), ["AB"])
     rerouted_flows = result["rerouted_flows"].to_pandas()
     losses = result["losses"].to_pandas()
 
@@ -207,7 +215,7 @@ def test_extension_rejects_unknown_edge_path_ids():
     )
 
     with pytest.raises(ValueError, match="unknown edge_id"):
-        core.disrupt(network, od_flows, ["AB"])
+        core.prepare_disruption(network, od_flows)
 
 
 def test_prepared_network_reports_shape():
@@ -312,8 +320,9 @@ def test_prepared_network_rejects_the_same_bad_input_as_allocate():
     assert prepared.n_nodes == 2
 
 
-def test_skim_matches_a_per_origin_shortest_path_loop():
-    """The batched skim must agree with the loop it replaces, nulls included."""
+def test_skim_gives_least_costs_and_nulls():
+    """Least costs by hand: 0-2 is 20, 0-2-1 is 30, 0-2-1-3 is 35, 3-1 is 50,
+    and 1 cannot reach 0."""
     network = pd.DataFrame(
         {
             "edge_from": [0, 2, 1, 3],
@@ -329,17 +338,9 @@ def test_skim_matches_a_per_origin_shortest_path_loop():
         }
     )
     skims = core.skim(network, pairs)
-
-    expected = []
-    for origin, destination in zip(pairs.origin_id, pairs.destination_id):
-        reached = core.shortest_paths_from(network, int(origin))
-        costs = dict(zip(reached["node_id"].to_pylist(), reached["cost"].to_pylist()))
-        expected.append(costs.get(int(destination)))
-
-    assert skims["cost"].to_pylist() == expected
+    assert skims["cost"].to_pylist() == [30.0, 20.0, 35.0, None, 50.0]
     assert skims["origin_id"].to_pylist() == list(pairs.origin_id)
     assert skims["destination_id"].to_pylist() == list(pairs.destination_id)
-    assert None in expected, "fixture should include an unreachable pair"
 
 
 def test_skim_builds_one_tree_per_origin():
@@ -391,30 +392,6 @@ def test_skim_undirected_uses_links_both_ways():
     assert core.skim(network, pairs, directed=False)["cost"].to_pylist() == [7.0]
 
 
-def test_prepared_disruption_matches_the_unprepared_call():
-    network = pd.DataFrame(
-        {
-            "edge_from": ["A", "B", "A"],
-            "edge_to": ["B", "C", "C"],
-            "edge_id": ["AB", "BC", "AC"],
-            "cost": [1.0, 1.0, 5.0],
-            "capacity": [100.0, 100.0, 100.0],
-        }
-    )
-    od_flows = pd.DataFrame(
-        {
-            "origin_id": ["A"],
-            "destination_id": ["C"],
-            "flow": [10.0],
-            "edge_path": [["AB", "BC"]],
-            "cost": [2.0],
-        }
-    )
-    prepared = core.prepare_disruption(network, od_flows)
-    for failed in (["AB"], [], ["AB", "BC"]):
-        assert prepared.scenario(failed) == core.disrupt(network, od_flows, failed)
-
-
 def test_prepared_disruption_is_reusable_across_scenarios():
     """Each scenario is independent of the ones before it."""
     network = pd.DataFrame(
@@ -438,9 +415,9 @@ def test_prepared_disruption_is_reusable_across_scenarios():
     prepared = core.prepare_disruption(network, od_flows)
 
     # An unaffected scenario in between must not disturb the answers.
-    first = prepared.scenario(["AB"])
-    prepared.scenario(["AC"])
-    assert prepared.scenario(["AB"]) == first
+    first = _scenario(prepared, ["AB"])
+    _scenario(prepared, ["AC"])
+    assert _scenario(prepared, ["AB"]) == first
 
     # AB gone, so the flow reroutes onto the direct link at cost 5.
     assert first["rerouted_flows"]["cost"].to_pylist() == [5.0]
@@ -502,7 +479,7 @@ def test_affected_flows_keep_path_table_row_order():
     prepared = core.prepare_disruption(_fan_out_network(), _fan_out_paths())
     # OC is row 2 and OA is row 0: naming them in this order must not
     # reorder the output.
-    rerouted = prepared.scenario(["OC", "OA"])["rerouted_flows"]
+    rerouted = _scenario(prepared, ["OC", "OA"])["rerouted_flows"]
     assert rerouted["destination_id"].to_pylist() == ["A", "C"]
     assert rerouted["edge_path"].to_pylist() == [["OA2"], ["OC2"]]
 
@@ -529,20 +506,20 @@ def test_path_using_two_failed_links_is_affected_once():
     )
     prepared = core.prepare_disruption(network, od_flows)
 
-    both = prepared.scenario(["AB", "BC"])
+    both = _scenario(prepared, ["AB", "BC"])
     assert both["rerouted_flows"].num_rows == 1
     assert both["rerouted_flows"]["flow"].to_pylist() == [10.0]
     assert both["losses"].num_rows == 1
     # Failing either link alone reroutes the same single path.
-    assert both == prepared.scenario(["AB"])
+    assert both == _scenario(prepared, ["AB"])
 
 
 def test_scenario_on_a_link_no_path_uses_is_a_no_op():
     prepared = core.prepare_disruption(_fan_out_network(), _fan_out_paths())
-    unused = prepared.scenario(["OA2"])
+    unused = _scenario(prepared, ["OA2"])
     assert unused["rerouted_flows"].num_rows == 0
     assert unused["isolated_od"].num_rows == 0
-    assert unused == prepared.scenario([])
+    assert unused == _scenario(prepared, [])
 
 
 def _two_route_links():

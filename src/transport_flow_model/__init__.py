@@ -24,7 +24,6 @@ from .disruption import (
     disrupt,
     sweep,
 )
-from .model import compute_losses
 from .network import Network
 from .paths import LinkPathIndex, paths_to_ids, paths_to_index, sum_link_attributes
 from .radiation import RadiationModel, radiation_flows, radiation_probabilities
@@ -65,7 +64,6 @@ __all__ = [
     "beckmann_objective",
     "calibrate_radiation",
     "common_part_of_commuters",
-    "compute_losses",
     "datasets",
     "disrupt",
     "io",

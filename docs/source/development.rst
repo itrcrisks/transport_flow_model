@@ -227,7 +227,9 @@ Data crosses the boundary through the Arrow C stream interface: Python passes
 Arrow tables in, and Rust returns PyCapsule-wrapped record batch streams, with
 no serialization step and no copy of the buffers. Only
 ``transport_flow_model.core`` imports the extension; it exposes
-``core.allocate``, ``core.disrupt``, ``core.shortest_paths_from`` and
+``core.prepare`` (a ``PreparedNetwork`` that allocates and skims),
+``core.prepare_disruption`` (a ``PreparedDisruption`` that sweeps
+scenarios), the shorthands ``core.allocate`` and ``core.skim``, and
 ``core.version``. Other language wrappers can target the same Arrow schemas
 without depending on Python data-frame internals. See ADR-0002 in
 ``docs/adr/``.

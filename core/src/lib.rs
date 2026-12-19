@@ -343,71 +343,6 @@ impl PyPreparedDisruption {
             .map_err(PyValueError::new_err)?;
         Ok(Self { network, paths })
     }
-
-    /// Reroute the baseline flows that use any of `failed_edges` or
-    /// `reroute_edges`.
-    ///
-    /// Failed links are removed from the network for the rerouting. Reroute
-    /// links (for example, links whose cost changed) release the flows that
-    /// use them but stay available to the rerouting.
-    ///
-    /// `costs`, if given, replaces every link's cost (in network link order)
-    /// for this scenario only; the prepared network keeps its own costs.
-    #[pyo3(signature = (failed_edges, capacity_constrained, directed, reroute_edges=None, costs=None))]
-    fn scenario<'py>(
-        &self,
-        py: Python<'py>,
-        failed_edges: &Bound<'py, PyAny>,
-        capacity_constrained: bool,
-        directed: bool,
-        reroute_edges: Option<&Bound<'py, PyAny>>,
-        costs: Option<Vec<f64>>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let scenario_edges = match costs {
-            Some(costs) => Some(
-                self.network
-                    .edges_with_costs(&costs)
-                    .map_err(PyValueError::new_err)?,
-            ),
-            None => None,
-        };
-        let edges = scenario_edges.as_deref().unwrap_or(&self.network.edges);
-        let failed_edges = arrow_ffi::decode_failed_edges_ffi(failed_edges, &self.network)
-            .map_err(PyValueError::new_err)?;
-        let inputs = match reroute_edges {
-            Some(reroute_edges) => {
-                let reroute_edges =
-                    arrow_ffi::decode_failed_edges_ffi(reroute_edges, &self.network)
-                        .map_err(PyValueError::new_err)?;
-                let affected_edges = failed_edges
-                    .iter()
-                    .chain(&reroute_edges)
-                    .copied()
-                    .collect::<Vec<_>>();
-                self.paths.for_failed_edges(&affected_edges)
-            }
-            None => self.paths.for_failed_edges(&failed_edges),
-        };
-        let output = core::disrupt_with_preprocessed(
-            edges,
-            &inputs.affected_flows,
-            self.paths.current_edge_flows(),
-            &inputs.initial_costs_by_od,
-            &failed_edges,
-            capacity_constrained,
-            directed,
-        );
-        let (rerouted_flows, network_flows, isolated_od, losses) =
-            arrow_ffi::disruption_to_ffi(py, &output, &self.network)
-                .map_err(PyValueError::new_err)?;
-
-        let result = PyDict::new(py);
-        result.set_item("rerouted_flows", rerouted_flows)?;
-        result.set_item("network_flows", network_flows)?;
-        result.set_item("isolated_od", isolated_od)?;
-        result.set_item("losses", losses)?;
-        Ok(result)
-    }
 }
 
 fn round_stats_dict<'py>(
@@ -548,23 +483,10 @@ fn skim_ffi<'py>(
     PyPreparedNetwork::new(network)?.skim(py, od_pairs, directed)
 }
 
-#[pyfunction]
-fn shortest_paths_from_ffi<'py>(
-    py: Python<'py>,
-    network: &Bound<'py, PyAny>,
-    origin: usize,
-    directed: bool,
-) -> PyResult<Bound<'py, PyAny>> {
-    let edges = arrow_ffi::read_network_ffi(network).map_err(PyValueError::new_err)?;
-    let paths = core::shortest_paths_from(&edges, origin, directed);
-    arrow_ffi::shortest_paths_to_ffi(py, &paths).map_err(PyValueError::new_err)
-}
-
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(allocate_ffi, m)?)?;
-    m.add_function(wrap_pyfunction!(shortest_paths_from_ffi, m)?)?;
     m.add_function(wrap_pyfunction!(skim_ffi, m)?)?;
     m.add_class::<PyPreparedNetwork>()?;
     m.add_class::<PyPreparedDisruption>()?;

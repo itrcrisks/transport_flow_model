@@ -413,11 +413,6 @@ fn batches_to_pyarrow_stream<'py>(
     Ok(capsule.into_any())
 }
 
-pub fn read_network_ffi(table: &Bound<'_, PyAny>) -> Result<Vec<Edge>, String> {
-    let batches = read_batches_from_pyarrow_table(table)?;
-    read_network_batches(&batches)
-}
-
 pub fn prepare_network_ffi(table: &Bound<'_, PyAny>) -> Result<PreparedNetwork, String> {
     let batches = read_batches_from_pyarrow_table(table)?;
     prepare_network_batches(&batches)
@@ -796,18 +791,6 @@ impl PreparedNetwork {
         self.node_ids.len()
     }
 
-    /// A copy of the links with every cost replaced, in network link order,
-    /// leaving this network's own costs untouched. Validated as
-    /// [`Self::set_costs`] is.
-    pub fn edges_with_costs(&self, costs: &[f64]) -> Result<Vec<Edge>, String> {
-        validate_costs(costs, self.edges.len())?;
-        let mut edges = self.edges.clone();
-        for (edge, cost) in edges.iter_mut().zip(costs) {
-            edge.cost = *cost;
-        }
-        Ok(edges)
-    }
-
     /// Replace every link's cost, in network link order.
     ///
     /// This is the one permitted in-place mutation of a prepared network.
@@ -1149,54 +1132,6 @@ fn required_column<'a>(
     batch
         .column_by_name(name)
         .ok_or_else(|| format!("missing required column {name}"))
-}
-
-fn integer_value(array: &dyn Array, name: &str, row: usize) -> Result<usize, String> {
-    if array.is_null(row) {
-        return Err(format!("column {name} cannot contain null values"));
-    }
-    if let Some(array) = array.as_any().downcast_ref::<UInt64Array>() {
-        usize::try_from(array.value(row)).map_err(|_| format!("column {name} exceeds usize"))
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt32Array>() {
-        Ok(array.value(row) as usize)
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt16Array>() {
-        Ok(array.value(row) as usize)
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt8Array>() {
-        Ok(array.value(row) as usize)
-    } else if let Some(array) = array.as_any().downcast_ref::<Int64Array>() {
-        usize::try_from(array.value(row)).map_err(|_| format!("column {name} must be non-negative"))
-    } else if let Some(array) = array.as_any().downcast_ref::<Int32Array>() {
-        usize::try_from(array.value(row)).map_err(|_| format!("column {name} must be non-negative"))
-    } else if let Some(array) = array.as_any().downcast_ref::<Int16Array>() {
-        usize::try_from(array.value(row)).map_err(|_| format!("column {name} must be non-negative"))
-    } else if let Some(array) = array.as_any().downcast_ref::<Int8Array>() {
-        usize::try_from(array.value(row)).map_err(|_| format!("column {name} must be non-negative"))
-    } else {
-        Err(format!("column {name} must be an integer id"))
-    }
-}
-
-pub fn read_network_batches(batches: &[RecordBatch]) -> Result<Vec<Edge>, String> {
-    let mut edges = Vec::with_capacity(batches.iter().map(RecordBatch::num_rows).sum());
-    for batch in batches {
-        let from = required_column(batch, "edge_from")?;
-        let to = required_column(batch, "edge_to")?;
-        let id = required_column(batch, "edge_id")?;
-        let cost = NumericColumn::optional(batch, "cost")?;
-        let capacity = NumericColumn::optional(batch, "capacity")?;
-        let flow = NumericColumn::optional(batch, "flow")?;
-        for row in 0..batch.num_rows() {
-            edges.push(Edge {
-                from: integer_value(from.as_ref(), "edge_from", row)?,
-                to: integer_value(to.as_ref(), "edge_to", row)?,
-                id: integer_value(id.as_ref(), "edge_id", row)?,
-                cost: numeric_or_default(cost.as_ref(), row, 1.0),
-                capacity: optional_numeric(capacity.as_ref(), row),
-                flow: numeric_or_default(flow.as_ref(), row, 0.0),
-            });
-        }
-    }
-    Ok(edges)
 }
 
 fn allocation_to_batches(
@@ -1726,12 +1661,6 @@ fn float_array(values: impl Iterator<Item = f64>) -> ArrayRef {
     Arc::new(Float64Array::from(values.collect::<Vec<_>>())) as ArrayRef
 }
 
-fn integer_array(values: impl Iterator<Item = usize>) -> ArrayRef {
-    Arc::new(UInt64Array::from(
-        values.map(|value| value as u64).collect::<Vec<_>>(),
-    )) as ArrayRef
-}
-
 pub fn skim_to_ffi<'py>(
     py: Python<'py>,
     pairs: &[(usize, usize)],
@@ -1759,25 +1688,6 @@ pub fn skim_to_ffi<'py>(
                 network.node_kind,
             )?,
             Arc::new(Float64Array::from(costs.to_vec())) as ArrayRef,
-        ],
-    )
-    .map_err(|error| error.to_string())?;
-    batches_to_pyarrow_stream(py, vec![batch])
-}
-
-pub fn shortest_paths_to_ffi<'py>(
-    py: Python<'py>,
-    paths: &[(usize, f64)],
-) -> Result<Bound<'py, PyAny>, String> {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("node_id", DataType::UInt64, false),
-        Field::new("cost", DataType::Float64, false),
-    ]));
-    let batch = RecordBatch::try_new(
-        schema,
-        vec![
-            integer_array(paths.iter().map(|(node_id, _)| *node_id)),
-            float_array(paths.iter().map(|(_, cost)| *cost)),
         ],
     )
     .map_err(|error| error.to_string())?;

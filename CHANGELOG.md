@@ -11,6 +11,17 @@ the versioning policy in the documentation).
 
 ## [Unreleased]
 
+### Removed
+
+- **The pre-v0 classes in `transport_flow_model.model`** (`Network`, `OD`,
+  `ODFlows`, `NetworkFlows`, `compute_losses`, ...) and the top-level
+  `compute_losses`. Use `Network`, `Demand`, `assign` and `disrupt`.
+  geopandas is no longer a dependency. `io.TNTPInstance.network` is now a
+  `Network` and `io.TNTPInstance.od` a pandas DataFrame of trips.
+- `core.disrupt`, `core.shortest_paths_from` and
+  `core.PreparedDisruption.scenario`: use `disrupt`, `core.skim` and
+  `core.PreparedDisruption.sweep`.
+
 ### Added
 
 - `disrupt(..., reroute="reassign")` re-runs a `"congestion"` or `"msa"`
@@ -162,6 +173,9 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- Fixed-cost `disrupt` runs on the same Rust engine as `sweep`, so the two
+  share one implementation of rerouting, repricing and losses. Rows of the
+  `losses` table come in OD-pair order.
 - `"congestion"` runs each round in the Rust allocator (parallel, without
   the GIL) instead of Python loops: 2.3x faster on the Northern Ireland
   example with identical link flows. With a `cost_model` it loads until all

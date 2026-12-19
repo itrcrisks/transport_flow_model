@@ -49,10 +49,8 @@ def test_extra_columns_preserved(od):
 def test_from_tntp_instance():
     instance = datasets.load_tntp("siouxfalls")
     demand = Demand.from_tntp(instance)
-    assert demand.n_pairs == instance.od.to_dataframe(copy=False).shape[0]
-    assert demand.total == pytest.approx(
-        instance.od.to_dataframe(copy=False)["flow"].sum()
-    )
+    assert demand.n_pairs == instance.od.shape[0]
+    assert demand.total == pytest.approx(instance.od["flow"].sum())
     names = demand.to_table().column_names
     assert "origin_zone" in names and "destination_zone" in names
 
