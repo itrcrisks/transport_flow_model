@@ -8,6 +8,7 @@ from transport_flow_model import (
     LinkDelta,
     Network,
     Scenario,
+    assign,
     disrupt,
 )
 
@@ -52,15 +53,11 @@ def test_scenario_remove_links():
     assert scenario.metadata == {"hazard": "flood"}
 
 
-def test_disrupt_computes_base_from_demand(links, od):
-    results = disrupt(
-        Network(links),
-        [Scenario.remove_links("ZZ", ["ZZ"])],
-        Demand(od),
-        capacity_constrained=True,
+def _base(links, od):
+    """The capacity-constrained baseline the scenarios here run against."""
+    return assign(
+        Network(links), Demand(od), include_paths=True, capacity_constrained=True
     )
-    assert results.base.paths is not None
-    assert len(results.results) == 1
 
 
 def test_skip_unaffected_scenarios(links, od):
@@ -71,8 +68,7 @@ def test_skip_unaffected_scenarios(links, od):
             Scenario.remove_links("AA", ["AA"]),
             Scenario.remove_links("ZZ", ["ZZ"]),
         ],
-        Demand(od),
-        capacity_constrained=True,
+        _base(links, od),
     )
     assert [s.id for s in results.skipped] == ["AA"]
     assert [r.scenario.id for r in results.results] == ["ZZ"]
@@ -83,9 +79,8 @@ def test_no_skip_when_disabled(links, od):
     results = disrupt(
         Network(links),
         [Scenario.remove_links("AA", ["AA"])],
-        Demand(od),
+        _base(links, od),
         skip_unaffected=False,
-        capacity_constrained=True,
     )
     assert results.skipped == ()
     assert len(results.results) == 1
@@ -99,8 +94,7 @@ def test_summary_table(links, od):
             Scenario.remove_links("XX", ["XX"]),
             Scenario.remove_links("ZZ", ["ZZ"]),
         ],
-        Demand(od),
-        capacity_constrained=True,
+        _base(links, od),
     )
     summary = results.summary().to_pandas().set_index("scenario_id")
     # removing XX isolates everything from A; removing ZZ reroutes B->D via AA
@@ -114,9 +108,10 @@ def test_summary_table(links, od):
 def test_non_removal_deltas_not_implemented(links, od):
     scenario = Scenario("s1", (LinkDelta("XX", "capacity", scale=0.5),))
     with pytest.raises(NotImplementedError, match="changes 'capacity'"):
-        disrupt(Network(links), [scenario], Demand(od))
+        disrupt(Network(links), [scenario], _base(links, od))
 
 
-def test_requires_base_or_demand(links):
-    with pytest.raises(ValueError, match="base result or demand"):
-        disrupt(Network(links), [Scenario.remove_links("XX", ["XX"])])
+def test_requires_a_base_with_paths(links, od):
+    without_paths = assign(Network(links), Demand(od))
+    with pytest.raises(ValueError, match="include_paths"):
+        disrupt(Network(links), [Scenario.remove_links("XX", ["XX"])], without_paths)

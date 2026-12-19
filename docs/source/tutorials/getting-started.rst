@@ -119,18 +119,24 @@ equilibrium can too, if assigned with ``include_paths=True`` (see
 
 >>> from transport_flow_model import Scenario, disrupt
 >>> busiest = int(flows.nlargest(1, "flow").iloc[0]["edge_id"])
->>> results = disrupt(
-...     network, [Scenario.remove_links("lose_10_16", [busiest])], base=loaded
-... )
->>> summary = results.summary().to_pandas().round(0).to_dict("records")
->>> summary
+>>> lose = [Scenario.remove_links("lose_10_16", [busiest])]
+>>> results = disrupt(network, lose, base=loaded)
+>>> results.summary().to_pandas().round(0).to_dict("records")
+[{'scenario_id': 'lose_10_16', 'rerouted_flow': 28200.0, 'isolated_flow': 0.0, 'rerouting_loss': 96700.0, 'repriced_flow': 0.0}]
+
+All 28,200 trips that used that link found another route. Rerouting reads
+capacity the way the baseline did, and step 2 assigned without capacity
+limits, so detours may overfill links. Hold them to capacity instead and
+most trips cannot be rerouted:
+
+>>> capped = disrupt(network, lose, base=loaded, capacity_constrained=True)
+>>> capped.summary().to_pandas().round(0).to_dict("records")
 [{'scenario_id': 'lose_10_16', 'rerouted_flow': 4916.0, 'isolated_flow': 23284.0, 'rerouting_loss': 12676.0, 'repriced_flow': 0.0}]
 
-Of the 28,200 trips that used that link, about 4,900 found another route —
-and 23,284 could not. They are *isolated*: with rerouting capacity-limited
-by default, the alternatives were already full. Isolated demand is reported
-separately from rerouting loss precisely because no travel-time figure
-describes it; a trip that cannot be made has no detour cost.
+About 4,900 found room on another route, and 23,284 could not: they are
+*isolated*, as the alternatives were already full. Isolated demand is
+reported separately from rerouting loss precisely because no travel-time
+figure describes it; a trip that cannot be made has no detour cost.
 
 Where to go next
 ----------------

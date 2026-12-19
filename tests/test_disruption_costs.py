@@ -224,7 +224,7 @@ def test_reroute_changed_moves_flow_off_expensive_link(links, od):
     assert kept.losses.to_pylist()[0]["rerouting_loss"] == 90  # 10 trips, 9 more each
     assert _link_flows(kept)["BD"] == 10
 
-    results = _run(links, od, [scenario], reroute_changed=True)
+    results = _run(links, od, [scenario], on_cost_change="reroute")
     (moved,) = results.results
     assert moved.repriced.num_rows == 0
     assert _records(moved.rerouted) == [
@@ -254,7 +254,7 @@ def test_reroute_changed_keeps_link_available(links, od):
     # BD gets dearer but its path is still the cheapest: the rerouted flow
     # goes back onto it.
     scenario = Scenario.from_changes("s", cost={"BD": 2})
-    (result,) = _run(links, od, [scenario], reroute_changed=True)
+    (result,) = _run(links, od, [scenario], on_cost_change="reroute")
     assert _records(result.rerouted)[0]["edge_path"] == ["AB", "BD"]
     assert _records(result.rerouted)[0]["cost"] == 3
     assert _link_flows(result)["BD"] == 10
@@ -325,7 +325,7 @@ def test_capacity_constrained_reroute_changed_respects_capacity(links, od):
     # because CD's cost changed) compete for CD's capacity of 6.
     links = links.assign(capacity=[100, 100, 100, 6, 100], cost=[1, 1, 2, 2, 50])
     scenario = Scenario.from_changes("s", remove=["BD"], cost_scale={"CD": 1.5})
-    (result,) = _run(links, od, [scenario], reroute_changed=True)
+    (result,) = _run(links, od, [scenario], on_cost_change="reroute")
     flows = _link_flows(result)
     assert flows["CD"] <= 6 + 1e-9
     total = result.rerouted.to_pandas()["flow"].sum()
@@ -438,7 +438,7 @@ def test_network_without_cost_column(od):
         network,
         [Scenario.from_changes("s", cost_scale={"AD": 4})],
         base=base,
-        reroute_changed=True,
+        on_cost_change="reroute",
     ).results
     assert moved.rerouted.to_pylist()[0]["edge_path"] == ["AB", "BD"]
     assert moved.losses.to_pylist()[0]["rerouting_loss"] == 10  # 10 trips, 1 more each

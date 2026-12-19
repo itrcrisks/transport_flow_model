@@ -170,9 +170,9 @@ def test_options_raises_on_an_option_the_method_cannot_accept(two_link_network):
     curve never reached the backend.
     """
     asked_for_a_curve = AssignmentConfig.model_validate(
-        {"method": "sequential", "cost_function": {"name": "conical"}}
+        {"method": "sequential", "cost_model": {"name": "conical"}}
     )
-    with pytest.raises(ValueError, match="does not accept 'cost_function'"):
+    with pytest.raises(ValueError, match="does not accept 'cost_model'"):
         asked_for_a_curve.options(two_link_network)
 
     explicit = AssignmentConfig.model_validate(
@@ -218,15 +218,15 @@ def test_cost_function_config_matches_building_it_by_hand(
     # "sequential" does not accept a cost_function (it has no notion of
     # congestion), so this needs a method that does.
     config = AssignmentConfig(
-        method="msa", cost_function={"name": "conical", "alpha": 5.0}
+        method="msa", cost_model={"name": "conical", "alpha": 5.0}
     )
     options = config.options(two_link_network)
-    assert options["cost_function"].travel_time([10.0, 10.0]) == pytest.approx(
+    assert options["cost_model"].travel_time([10.0, 10.0]) == pytest.approx(
         Conical.from_network(two_link_network, alpha=5.0).travel_time([10.0, 10.0])
     )
 
 
 def test_cost_function_config_without_a_network_raises():
-    config = AssignmentConfig(cost_function={"name": "bpr"})
+    config = AssignmentConfig(cost_model={"name": "bpr"})
     with pytest.raises(ValueError, match="network"):
         config.options()

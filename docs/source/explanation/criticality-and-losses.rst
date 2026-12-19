@@ -72,7 +72,7 @@ baseline cost) and is summed separately as ``repriced_flow`` in
 ``summary()``.
 Whether such flow should also reroute is your choice: by default it stays put,
 which measures the cost of a diversion to travellers who cannot change route,
-and ``reroute_changed=True`` lets it switch to a cheaper path. See
+and ``on_cost_change="reroute"`` lets it switch to a cheaper path. See
 :doc:`../how-to/evaluate-disruptions`.
 
 Ranking scenarios

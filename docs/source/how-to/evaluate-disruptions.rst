@@ -146,7 +146,13 @@ room for only part of the affected flow, the residual demand is isolated.
 ...         }
 ...     )
 ... )
->>> base = assign(capacity_network, capacity_demand, "sequential", include_paths=True)
+>>> base = assign(
+...     capacity_network,
+...     capacity_demand,
+...     "sequential",
+...     include_paths=True,
+...     capacity_constrained=True,
+... )
 >>> capacity_result = disrupt(
 ...     capacity_network, [Scenario.remove_links("AB_fails", ["AB"])], base=base
 ... ).results[0]
@@ -186,10 +192,14 @@ scenario also makes ``CD`` cost 10, so the cheapest detour is the direct link
 ...         {"origin_id": ["A", "C"], "destination_id": ["D", "D"], "value": [10, 3]}
 ...     )
 ... )
->>> scenario = tfm.Scenario.from_changes("diversion", remove=["BD"], cost={"CD": 10})
->>> results = tfm.disrupt(
-...     tfm.Network(links), [scenario], cost_demand, capacity_constrained=True
+>>> cost_base = tfm.assign(
+...     tfm.Network(links),
+...     cost_demand,
+...     include_paths=True,
+...     capacity_constrained=True,
 ... )
+>>> scenario = tfm.Scenario.from_changes("diversion", remove=["BD"], cost={"CD": 10})
+>>> results = tfm.disrupt(tfm.Network(links), [scenario], cost_base)
 >>> (result,) = results.results
 >>> result.rerouted.to_pylist()
 [{'origin_id': 'A', 'destination_id': 'D', 'flow': 10.0, 'edge_path': ['AD'], 'cost': 5.0}]
@@ -215,14 +225,13 @@ The two kinds of flow are treated differently:
 Reroute flows on links whose cost changed
 -----------------------------------------
 
-Pass ``reroute_changed=True`` to reroute the repriced flows as well; the
+Pass ``on_cost_change="reroute"`` to reroute the repriced flows as well; the
 changed links stay available. Making ``BD`` cost 10 then moves ``A -> D``
 onto ``AC, CD``:
 
 >>> dearer = tfm.Scenario.from_changes("dearer", cost={"BD": 10})
 >>> (moved,) = tfm.disrupt(
-...     tfm.Network(links), [dearer], cost_demand, reroute_changed=True,
-...     capacity_constrained=True,
+...     tfm.Network(links), [dearer], cost_base, on_cost_change="reroute"
 ... ).results
 >>> moved.rerouted.select(["origin_id", "edge_path", "cost"]).to_pylist()
 [{'origin_id': 'A', 'edge_path': ['AC', 'CD'], 'cost': 4.0}]

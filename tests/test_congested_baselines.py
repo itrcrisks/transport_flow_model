@@ -1,7 +1,5 @@
 """Congested results carry their link costs; disruption reroutes at them."""
 
-import dataclasses
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -79,7 +77,7 @@ def test_congested_results_carry_link_costs(network, demand):
     assert paths.loc["A", "cost"] == pytest.approx(3.0)
 
     msa = assign(
-        network, demand, "msa", cost_function=model, max_iterations=20, target_gap=1.0
+        network, demand, "msa", cost_model=model, max_iterations=20, target_gap=1.0
     )
     assert "congested_cost" in msa.link_flows.column_names
 
@@ -128,22 +126,33 @@ def test_flat_costs_match_the_sequential_baseline(network, demand):
         assert x.rerouted.to_pylist() == y.rerouted.to_pylist()
 
 
-def test_capacity_is_soft_for_msa_baselines(network, demand):
+def test_rerouting_reads_capacity_as_the_baseline_did(network, demand):
     plain = assign(network, demand, include_paths=True)
-    as_msa = dataclasses.replace(
-        plain, provenance=dataclasses.replace(plain.provenance, method="msa")
+    capped = assign(network, demand, include_paths=True, capacity_constrained=True)
+    assert plain.capacity == "none"
+    assert capped.capacity == "hard"
+    assert _hard_capacity(plain, None) is False
+    assert _hard_capacity(capped, None) is True
+    assert _hard_capacity(plain, True) is True
+    assert _congested(network, demand, None).capacity == "none"
+    msa = assign(
+        network, demand, "msa", include_paths=True, max_iterations=5, target_gap=1.0
     )
-    # plain was assigned without capacity_constrained: capped, as before.
-    assert _hard_capacity(plain, None) is True
-    assert _hard_capacity(as_msa, None) is False
-    unconstrained = assign(
-        network, demand, include_paths=True, capacity_constrained=False
-    )
-    assert _hard_capacity(unconstrained, None) is False
-    assert _hard_capacity(_congested(network, demand, None), None) is False
-    assert _hard_capacity(as_msa, True) is True
+    assert msa.capacity == "soft"
+    assert _hard_capacity(msa, None) is False
+    # Reloaded tables without a capacity reading are capped, as before.
     loaded = AssignmentResult.from_tables(plain.link_flows, paths=plain.paths)
+    assert loaded.capacity is None
     assert _hard_capacity(loaded, None) is True
+    assert (
+        _hard_capacity(
+            AssignmentResult.from_tables(
+                plain.link_flows, paths=plain.paths, capacity="soft"
+            ),
+            None,
+        )
+        is False
+    )
 
 
 def test_siouxfalls_congestion_baseline_runs_through_sweep():

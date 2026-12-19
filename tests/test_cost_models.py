@@ -171,13 +171,13 @@ def test_methods_take_a_generalised_cost():
     network, demand = Network.from_tntp(instance), Demand.from_tntp(instance)
     model = GeneralisedCost.from_network(network, BPR.from_network(network))
     msa = assign(
-        network, demand, "msa", cost_function=model, max_iterations=40, target_gap=0.05
+        network, demand, "msa", cost_model=model, max_iterations=40, target_gap=0.05
     )
     plain = assign(network, demand, "msa", max_iterations=40, target_gap=0.05)
     np.testing.assert_allclose(
         msa.link_flows["flow"].to_numpy(), plain.link_flows["flow"].to_numpy()
     )
-    assert relative_gap(network, demand, msa, cost_function=model) < 0.05
+    assert relative_gap(network, demand, msa, cost_model=model) < 0.05
 
     congested = assign(
         network,

@@ -341,7 +341,7 @@ def test_explicit_cost_function_matches_the_default(siouxfalls):
         "msa",
         max_iterations=12,
         target_gap=0.0,
-        cost_function=BPR.from_network(network),
+        cost_model=BPR.from_network(network),
     )
     assert explicit.gap_history == default.gap_history
     np.testing.assert_array_equal(

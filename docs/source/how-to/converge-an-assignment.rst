@@ -75,7 +75,7 @@ Use a different volume-delay curve
 ----------------------------------
 
 Pass any :class:`~transport_flow_model.costs.CostFunction` as
-``cost_function``, or name one from a config file (see
+``cost_model``, or name one from a config file (see
 :doc:`run-from-a-config`).
 
 >>> from transport_flow_model import Conical
@@ -83,7 +83,7 @@ Pass any :class:`~transport_flow_model.costs.CostFunction` as
 >>> with warnings.catch_warnings():
 ...     warnings.simplefilter("ignore", category=UserWarning)
 ...     conical_result = assign(
-...         network, demand, "msa", cost_function=conical, max_iterations=200
+...         network, demand, "msa", cost_model=conical, max_iterations=200
 ...     )
 >>> f"{conical_result.provenance.relative_gap:.3e}"
 '3.156e-03'
@@ -92,7 +92,7 @@ Pass any :class:`~transport_flow_model.costs.CostFunction` as
 :func:`~transport_flow_model.relative_gap` defaults to BPR, so passing the
 curve is not optional if you assigned with something else:
 
->>> f"{relative_gap(network, demand, conical_result, cost_function=conical):.3e}"
+>>> f"{relative_gap(network, demand, conical_result, cost_model=conical):.3e}"
 '3.156e-03'
 
 Omitting it silently measures a different model — the same flows score an
@@ -120,9 +120,9 @@ cost function in its own right, so ``"msa"`` and
 >>> with warnings.catch_warnings():
 ...     warnings.simplefilter("ignore", category=UserWarning)
 ...     priced_result = assign(
-...         network, demand, "msa", cost_function=priced, max_iterations=200
+...         network, demand, "msa", cost_model=priced, max_iterations=200
 ...     )
->>> f"{relative_gap(network, demand, priced_result, cost_function=priced):.3e}"
+>>> f"{relative_gap(network, demand, priced_result, cost_model=priced):.3e}"
 '3.859e-03'
 
 Its ``value_of_time``, ``per_km`` (with a ``length`` column),

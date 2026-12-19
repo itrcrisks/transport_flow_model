@@ -100,7 +100,7 @@ option its method cannot take.
 Assign with a different cost curve
 ----------------------------------
 
-Name it in ``cost_function`` with its parameters. It is built against the
+Name it in ``cost_model`` with its parameters. It is built against the
 network, which is why ``options()`` needs one here:
 
 .. code-block:: json
@@ -108,7 +108,7 @@ network, which is why ``options()`` needs one here:
     {
       "assignment": {
         "method": "msa",
-        "cost_function": {"name": "conical", "alpha": 4.0},
+        "cost_model": {"name": "conical", "alpha": 4.0},
         "method_options": {"max_iterations": 500, "target_gap": 0.0001}
       }
     }
@@ -127,7 +127,7 @@ network, which is why ``options()`` needs one here:
 ...     )
 ... )
 >>> conical_config = AssignmentConfig.model_validate(
-...     {"method": "msa", "cost_function": {"name": "conical", "alpha": 4.0}}
+...     {"method": "msa", "cost_model": {"name": "conical", "alpha": 4.0}}
 ... )
->>> type(conical_config.options(network)["cost_function"]).__name__
+>>> type(conical_config.options(network)["cost_model"]).__name__
 'Conical'

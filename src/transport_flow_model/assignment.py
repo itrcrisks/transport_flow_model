@@ -30,7 +30,7 @@ Implemented methods
     Method of successive averages: a user-equilibrium method that averages
     repeated all-or-nothing loads at congested costs with step ``1/k``.
     Options: ``max_iterations``, ``target_gap``, ``time_limit_s``,
-    ``cost_function``, ``distance_cost``, ``directed``, ``path_ids``,
+    ``cost_model``, ``distance_cost``, ``directed``, ``path_ids``,
     ``min_path_share``. It reports a gap trajectory, gets each gap free from
     the next all-or-nothing pass, and with ``include_paths`` returns the
     exact path split of its averaged flows, so it can be a disruption
@@ -45,6 +45,7 @@ Implemented methods
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 import warnings
@@ -134,6 +135,15 @@ class AssignmentResult:
     ``report`` holds method-specific totals; for ``"sequential"``, the flow
     left unassigned by its tolerances (``flow_below_tolerance``) and by
     running out of rounds (``flow_at_max_rounds``), and ``stopped``.
+
+    ``capacity`` says how the method read link ``capacity``: ``"hard"`` (a
+    limit no flow exceeds), ``"soft"`` (a cost-curve parameter, as in
+    ``"msa"``) or ``"none"`` (ignored); ``None`` when unknown (tables
+    reloaded without saying). ``method_options`` holds the options the
+    method ran with, defaults included and live objects (a cost model, say)
+    as given: what :func:`~transport_flow_model.disrupt` uses to reroute the
+    way the baseline was assigned. ``provenance`` records the run in plain,
+    serialisable values.
     """
 
     link_flows: pa.Table
@@ -145,6 +155,8 @@ class AssignmentResult:
     classes: tuple[str, ...] = ()
     rounds: pa.Table | None = None
     report: Mapping[str, Any] = field(default_factory=dict)
+    capacity: str | None = None
+    method_options: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_tables(
@@ -156,12 +168,20 @@ class AssignmentResult:
         unassigned: pa.Table | None = None,
         provenance: Provenance | None = None,
         classes: Sequence[str] = (),
+        capacity: str | None = None,
+        method_options: Mapping[str, Any] | None = None,
     ) -> AssignmentResult:
         """Wrap previously saved tables (e.g. reloaded from CSV/Parquet).
 
         ``classes`` names the class columns of ``paths`` if it was assigned
         with ``classes``, so that disruption results are split the same way.
+        ``capacity`` and ``method_options`` say how it was assigned (see
+        the class docs), for disruption to follow.
         """
+        if capacity not in (None, "hard", "soft", "none"):
+            raise ValueError(
+                f'capacity must be "hard", "soft" or "none", got {capacity!r}'
+            )
         if skims is None and paths is not None:
             skims = _skims_from_paths(paths)
         return cls(
@@ -173,6 +193,8 @@ class AssignmentResult:
             provenance=provenance or _provenance("loaded", {}, 0, None, None, None),
             paths=paths,
             classes=tuple(classes),
+            capacity=capacity,
+            method_options=dict(method_options or {}),
         )
 
 
@@ -246,7 +268,7 @@ def assign(
           ``max_rounds``, ``residual_tolerance``, ``min_residual_flow``,
           ``threads``, ``progress``, ``path_ids``.
         - ``"msa"``: ``max_iterations``, ``target_gap``, ``time_limit_s``,
-          ``cost_function``, ``distance_cost``, ``directed``.
+          ``cost_model``, ``distance_cost``, ``directed``.
 
         An option the chosen method does not declare raises
         :class:`TypeError`.
@@ -311,6 +333,8 @@ def assign(
         classes=tuple(classes),
         rounds=output.get("rounds"),
         report=output.get("report", {}),
+        capacity=output["capacity"],
+        method_options=_method_options(backend, options, output),
         provenance=_provenance(
             method,
             options,
@@ -320,6 +344,23 @@ def assign(
             seed,
         ),
     )
+
+
+def _method_options(
+    backend: AssignmentBackend, options: Mapping[str, Any], output: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The options a backend ran with: its parameter defaults, the options
+    given, and what it resolved itself (``directed``)."""
+    defaults = {
+        name: parameter.default
+        for name, parameter in inspect.signature(backend).parameters.items()
+        if parameter.default is not inspect.Parameter.empty and name not in _NOT_OPTIONS
+    }
+    return {**defaults, **options, "directed": output["directed"]}
+
+
+#: Backend parameters that are not method options.
+_NOT_OPTIONS = frozenset({"network", "demand", "include_paths"})
 
 
 def _background_flow(
@@ -423,6 +464,8 @@ def _assign_sequential(
         "paths": paths if include_paths else None,
         "iterations": 1,
         "relative_gap": None,
+        "capacity": "hard" if capacity_constrained else "none",
+        "directed": directed,
         "rounds": _rounds_table(report["rounds"]),
         "report": {key: value for key, value in report.items() if key != "rounds"},
     }
@@ -480,7 +523,7 @@ def _assign_congestion(
     *,
     include_paths: bool = False,
     capacity_constrained: bool = True,
-    directed: bool = False,
+    directed: bool | None = None,
     cost_model: LinkCostModel | CostFunction | None = None,
     vehicle_type: str = "car",
     max_rounds: int | None = None,
@@ -521,9 +564,10 @@ def _assign_congestion(
     :class:`~transport_flow_model.CostFunction`. Without one, the method is
     the Li et al. (2026) Great Britain road model:
     :class:`~transport_flow_model.Li2026GB` costs for ``vehicle_type``,
-    daily flows, at most 5 rounds, and links nearly full below 1% or one
-    vehicle of remaining capacity (``max_iterations`` is that model's name
-    for ``max_rounds``).
+    daily flows, at most 5 rounds, links nearly full below 1% or one
+    vehicle of remaining capacity, and two-way links (``max_iterations`` is
+    that model's name for ``max_rounds``). Links are one-way
+    (``directed=True``) otherwise.
 
     Citation:
     Li, Y., Pant, R., Russell, T., Thomas, F., Hall, J. W., Oldham, P., ... & Young, P. J.
@@ -548,6 +592,7 @@ def _assign_congestion(
         # The Li et al. (2026) model, as published.
         model = as_cost_model(Li2026GB.from_table(links, vehicle_type=vehicle_type))
         defaults = Li2026GB.METHOD_DEFAULTS
+        directed = defaults["directed"] if directed is None else directed
         max_rounds = defaults["max_rounds"] if max_rounds is None else max_rounds
         if saturation_share is None:
             saturation_share = defaults["saturation_share"]
@@ -555,6 +600,7 @@ def _assign_congestion(
             saturation_flow = defaults["saturation_flow"]
     else:
         model = as_cost_model(cost_model)
+        directed = True if directed is None else directed
     shares = _slice_shares(slices)
 
     od = demand.to_table()
@@ -696,6 +742,8 @@ def _assign_congestion(
         "paths": paths if include_paths else None,
         "iterations": len(rounds),
         "relative_gap": None,
+        "capacity": "hard" if capacity_constrained else "none",
+        "directed": directed,
         "rounds": _rounds_table(rounds),
         "report": report,
     }
@@ -902,13 +950,13 @@ class _MSAContext:
 
     Holds the link table, a :class:`~transport_flow_model.core.PreparedNetwork`
     built from it, the OD table in the column layout ``core.allocate``
-    wants, and the cost function. :meth:`aon` is one all-or-nothing load at
+    wants, and the cost model. :meth:`aon` is one all-or-nothing load at
     a given set of link costs.
     """
 
     __slots__ = (
         "background",
-        "cost_function",
+        "cost_model",
         "directed",
         "links",
         "od",
@@ -922,7 +970,7 @@ class _MSAContext:
         network: Network,
         demand: Demand,
         *,
-        cost_function: CostFunction | None = None,
+        cost_model: LinkCostModel | CostFunction | None = None,
         distance_cost: float = 0.0,
         directed: bool = True,
         track_paths: bool = False,
@@ -941,8 +989,8 @@ class _MSAContext:
             .select(["origin_id", "destination_id", "value"])
             .rename_columns(["origin_id", "destination_id", "flow"])
         )
-        self.cost_function = cost_function or BPR.from_network(
-            network, distance_cost=distance_cost
+        self.cost_model = as_cost_model(
+            cost_model or BPR.from_network(network, distance_cost=distance_cost)
         )
         self.directed = directed
         #: Demand that no path can carry; set by the first :meth:`aon` call.
@@ -1002,7 +1050,7 @@ def _msa_iterates(
     max_iterations: int = 50,
     target_gap: float = 1.0e-4,
     time_limit_s: float | None = None,
-    cost_function: CostFunction | None = None,
+    cost_model: LinkCostModel | CostFunction | None = None,
     distance_cost: float = 0.0,
     directed: bool = True,
     context: _MSAContext | None = None,
@@ -1026,7 +1074,7 @@ def _msa_iterates(
         context = _MSAContext(
             network,
             demand,
-            cost_function=cost_function,
+            cost_model=cost_model,
             distance_cost=distance_cost,
             directed=directed,
         )
@@ -1034,7 +1082,7 @@ def _msa_iterates(
 
     def travel_time(x: Any) -> np.ndarray:
         # Costs see the background flow as well as the flow assigned.
-        return context.cost_function.travel_time(context.background + x)
+        return context.cost_model.cost(context.background + x)
 
     x = context.aon(travel_time(0))
     if max_iterations == 1:
@@ -1080,7 +1128,7 @@ def _assign_msa(
     max_iterations: int = 50,
     target_gap: float = 1.0e-4,
     time_limit_s: float | None = None,
-    cost_function: CostFunction | None = None,
+    cost_model: LinkCostModel | CostFunction | None = None,
     distance_cost: float = 0.0,
     directed: bool = True,
     path_ids: str = "id",
@@ -1105,12 +1153,13 @@ def _assign_msa(
     time_limit_s : float, optional
         Wall-clock budget. Checked after each gap evaluation, so at least
         two passes run when it is set.
-    cost_function : CostFunction, optional
-        Volume-delay function; defaults to
-        :meth:`~transport_flow_model.BPR.from_network`.
+    cost_model : LinkCostModel or CostFunction, optional
+        What links cost at given flows: a cost model such as
+        :class:`~transport_flow_model.GeneralisedCost`, or a volume-delay
+        function; defaults to :meth:`~transport_flow_model.BPR.from_network`.
     distance_cost : float
         Generalized-cost weight on the ``length`` attribute, passed to that
-        default and unused when ``cost_function`` is given.
+        default and unused when ``cost_model`` is given.
     directed : bool
         Treat links as one-way.
 
@@ -1174,7 +1223,7 @@ def _assign_msa(
     context = _MSAContext(
         network,
         demand,
-        cost_function=cost_function,
+        cost_model=cost_model,
         distance_cost=distance_cost,
         directed=directed,
         track_paths=include_paths,
@@ -1213,7 +1262,7 @@ def _assign_msa(
                 }
             ),
         ),
-        as_cost_model(context.cost_function),
+        context.cost_model,
         flows,
     )
     paths = None
@@ -1230,12 +1279,14 @@ def _assign_msa(
     return {
         "link_flows": link_flows,
         "report": report,
-        "skims": context.skims(context.cost_function.travel_time(flows)),
+        "skims": context.skims(context.cost_model.cost(flows)),
         "unassigned": context.unassigned,
         "paths": paths,
         "gap_history": tuple(gap_history),
         "iterations": iterate.k,
         "relative_gap": iterate.gap,
+        "capacity": "soft",
+        "directed": directed,
     }
 
 
@@ -1396,7 +1447,7 @@ def _provenance(
 ) -> Provenance:
     return Provenance(
         method=method,
-        options=dict(options),
+        options={name: _describe(value) for name, value in options.items()},
         iterations=iterations,
         relative_gap=relative_gap,
         wall_time_s=wall_time_s,
@@ -1404,6 +1455,18 @@ def _provenance(
         package_version=_package_version(),
         core_version=core.version(),
     )
+
+
+def _describe(value: Any) -> Any:
+    """``value`` as a plain, serialisable description: numbers, strings,
+    and lists of them as they are; anything else by its class name."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)) and all(
+        item is None or isinstance(item, (bool, int, float, str)) for item in value
+    ):
+        return list(value)
+    return type(value).__name__
 
 
 def _package_version() -> str:

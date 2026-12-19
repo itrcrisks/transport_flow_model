@@ -93,7 +93,7 @@ def test_link_costs_accepts_an_explicit_cost_function(siouxfalls):
     flows = np.arange(network.n_links, dtype="float64")
     cost_function = Conical.from_network(network)
     np.testing.assert_array_equal(
-        link_costs(network, flows, cost_function=cost_function),
+        link_costs(network, flows, cost_model=cost_function),
         cost_function.travel_time(flows),
     )
 
@@ -107,7 +107,7 @@ def test_relative_gap_with_no_cost_function_matches_todays_bpr_result(
         parallel_network,
         unit_demand,
         flows,
-        cost_function=BPR.from_network(parallel_network),
+        cost_model=BPR.from_network(parallel_network),
     )
     assert gap_default == gap_explicit
 
@@ -140,7 +140,7 @@ def test_relative_gap_accepts_an_explicit_cost_function():
     min_cost = float(demand.total * min(t))
     expected = (total_cost - min_cost) / min_cost
     assert relative_gap(
-        network, demand, flows, cost_function=cost_function
+        network, demand, flows, cost_model=cost_function
     ) == pytest.approx(expected)
 
 

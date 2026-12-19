@@ -11,6 +11,31 @@ the versioning policy in the documentation).
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **One name for what prices links:** `"msa"`, `relative_gap` and
+  `link_costs` take `cost_model=` (a `LinkCostModel` or a cost function)
+  instead of `cost_function=`, as `"congestion"` does; the config file's
+  `cost_function` key is now `cost_model`. `beckmann_objective` keeps
+  `cost_function`, as it needs the integral only cost functions have.
+- **`disrupt` requires `base`** and no longer assigns a baseline itself:
+  `demand=`, `method=` and the free `**options` are gone. Its rerouting
+  arguments are explicit and shared with `sweep`: `reroute`,
+  `on_cost_change`, `capacity_constrained`, `directed`, `skip_unaffected`,
+  `path_attributes`.
+- `reroute_changed=True/False` is now `on_cost_change="reroute"/"keep"` in
+  `disrupt` and `sweep`.
+- Rerouting defaults to how the baseline was assigned, read from the new
+  `AssignmentResult.capacity` and `method_options` rather than guessed from
+  provenance: capacity is a hard limit only if the baseline read it so (a
+  `"sequential"` baseline assigned without `capacity_constrained` is now
+  rerouted without limits), and links are one-way only if the baseline's
+  were.
+- `"congestion"` treats links as one-way by default, like the other
+  methods; the Li et al. (2026) preset (no `cost_model`) keeps two-way.
+- `Provenance.options` records plain, serialisable values (a cost model by
+  its class name); the live options are in `AssignmentResult.method_options`.
+
 ### Removed
 
 - **The pre-v0 classes in `transport_flow_model.model`** (`Network`, `OD`,
@@ -23,6 +48,14 @@ the versioning policy in the documentation).
   `core.PreparedDisruption.sweep`.
 
 ### Added
+
+- `AssignmentResult.capacity` (`"hard"`, `"soft"`, `"none"`, or `None` when
+  unknown) and `AssignmentResult.method_options` (the options a method ran
+  with, defaults resolved), also accepted by `AssignmentResult.from_tables`.
+- `cost_models.build_cost_model(spec, network)` builds any cost model from
+  a `{"name": ...}` spec: `"bpr"`, `"conical"`, `"speed_flow"`,
+  `"li2026_gb"` and `"generalised"` (around a nested `time_function`), so a
+  config file can set up `"congestion"`.
 
 - `disrupt(..., reroute="reassign")` re-runs a `"congestion"` or `"msa"`
   baseline's own method and options for the trips that used a removed link,

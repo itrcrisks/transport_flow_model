@@ -73,15 +73,35 @@ One single-link removal scenario is built per row.
 Field                    Default           Meaning
 ======================== ================= =====================================
 ``method``               ``"sequential"``  Name from ``assignment.METHODS``
-``capacity_constrained`` ``true``          Sequential only
+``capacity_constrained`` ``true``          Sequential and congestion
 ``directed``             ``true``          Treat links as one-way
-``cost_function``        ``null``          ``{"name": ..., **params}``
+``cost_model``           ``null``          ``{"name": ..., **params}``
 ``method_options``       ``{}``            Passed to the method unfiltered
 ======================== ================= =====================================
 
-``cost_function`` names a curve from
-:data:`transport_flow_model.costs.COST_FUNCTIONS` — ``"bpr"``, ``"conical"``
-or ``"speed_flow"`` — and the remaining keys are its parameters.
+``cost_model`` names what prices the links, built by
+:func:`~transport_flow_model.cost_models.build_cost_model`: a volume-delay
+curve (``"bpr"``, ``"conical"`` or ``"speed_flow"``, whose ``curves`` may be
+a CSV path), ``"li2026_gb"`` (the Li et al. 2026 GB road costs, with an
+optional ``vehicle_type``), or ``"generalised"``
+(:class:`~transport_flow_model.GeneralisedCost` around a nested
+``time_function`` spec, with ``value_of_time``, ``per_km``,
+``charge_column``, ``congested_column`` and ``period_hours``). The remaining
+keys are its parameters. For example, priced BPR times for
+``"congestion"``:
+
+.. code-block:: json
+
+    {
+      "method": "congestion",
+      "cost_model": {
+        "name": "generalised",
+        "time_function": {"name": "bpr"},
+        "value_of_time": 0.25,
+        "period_hours": 2.0
+      },
+      "method_options": {"slices": [0.4, 0.3, 0.2, 0.1]}
+    }
 
 How options are resolved
 ------------------------
@@ -104,9 +124,9 @@ Only a field left at its **default** is dropped that way. A field the config
 ... ).options()
 Traceback (most recent call last):
     ...
-ValueError: Assignment method 'msa' does not accept 'capacity_constrained', which this config sets; its options are cost_function, directed, distance_cost, max_iterations, target_gap, time_limit_s
+ValueError: Assignment method 'msa' does not accept 'capacity_constrained', which this config sets; its options are cost_model, directed, distance_cost, max_iterations, min_path_share, path_ids, target_gap, time_limit_s
 
-The same applies to a cost function a method cannot use — ``"sequential"``
+The same applies to a cost model a method cannot use — ``"sequential"``
 assigns at fixed costs and takes no curve:
 
 >>> import pandas as pd
@@ -123,11 +143,11 @@ assigns at fixed costs and takes no curve:
 ...     )
 ... )
 >>> AssignmentConfig.model_validate(
-...     {"method": "sequential", "cost_function": {"name": "conical"}}
+...     {"method": "sequential", "cost_model": {"name": "conical"}}
 ... ).options(network)
 Traceback (most recent call last):
     ...
-ValueError: Assignment method 'sequential' does not accept 'cost_function', which this config sets; its options are capacity_constrained, directed
+ValueError: Assignment method 'sequential' does not accept 'cost_model', which this config sets; its options are capacity_constrained, directed, max_rounds, min_residual_flow, path_ids, progress, residual_tolerance, threads
 
 ``method_options`` is passed through unfiltered, so an unknown key there
 raises from the method itself rather than being dropped here.

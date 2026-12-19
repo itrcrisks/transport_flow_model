@@ -45,7 +45,7 @@ def test_finer_slices_approach_equilibrium(siouxfalls):
         )
         assert result.rounds.num_rows == n
         assert set(result.rounds["slice"].to_pylist()) == set(range(1, n + 1))
-        gaps.append(relative_gap(network, demand, result, cost_function=model))
+        gaps.append(relative_gap(network, demand, result, cost_model=model))
     assert gaps[0] > gaps[1] > gaps[2]
 
 

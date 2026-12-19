@@ -157,9 +157,7 @@ class Reassigner:
             )
         model = _WithoutLinks(self.model, self.function, removed_mask)
         options = dict(self.options)
-        options["cost_model" if self.method == "congestion" else "cost_function"] = (
-            model
-        )
+        options["cost_model"] = model
         if path_column(self.base_paths) == INDEX_PATH:
             options["path_ids"] = "index"
 
@@ -235,12 +233,13 @@ def _method_cost_model(
         for key, value in options.items()
         if key not in ("capacity_constrained",) or method == "congestion"
     }
+    model = options.pop("cost_model", None)
     if method == "msa":
-        function = options.pop("cost_function", None) or BPR.from_network(
+        model = model or BPR.from_network(
             network, distance_cost=options.get("distance_cost", 0.0)
         )
-        return as_cost_model(function), function, options
-    model = options.pop("cost_model", None)
+        function = model if isinstance(model, CostFunction) else None
+        return as_cost_model(model), function, options
     if model is None:
         # The Li et al. (2026) model, with the defaults it applies when it
         # builds its own cost model.

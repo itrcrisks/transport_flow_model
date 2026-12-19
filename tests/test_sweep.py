@@ -57,13 +57,13 @@ def _summary(table):
     return table.to_pandas().set_index("scenario_id")
 
 
-@pytest.mark.parametrize("reroute_changed", [False, True])
+@pytest.mark.parametrize("on_cost_change", ["keep", "reroute"])
 @pytest.mark.parametrize("skip_unaffected", [True, False])
-def test_summary_matches_disrupt(small, reroute_changed, skip_unaffected):
+def test_summary_matches_disrupt(small, on_cost_change, skip_unaffected):
     network, base = small
     options = {
         "capacity_constrained": True,
-        "reroute_changed": reroute_changed,
+        "on_cost_change": on_cost_change,
         "skip_unaffected": skip_unaffected,
     }
     expected = _summary(disrupt(network, SCENARIOS, base=base, **options).summary())

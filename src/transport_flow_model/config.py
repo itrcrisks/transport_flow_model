@@ -20,8 +20,8 @@ from pathlib import Path
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from transport_flow_model.assignment import METHODS
-from transport_flow_model.costs import build_cost_function
+from transport_flow_model.assignment import _NOT_OPTIONS, METHODS
+from transport_flow_model.cost_models import build_cost_model
 from transport_flow_model.demand import Demand
 from transport_flow_model.disruption import Scenario
 from transport_flow_model.network import Network
@@ -98,11 +98,6 @@ class ScenariosConfig(BaseModel):
     id_column: str = "edge_id"
 
 
-#: Backend parameters that are not caller-selectable options: ADR-0001 has
-#: :func:`~transport_flow_model.assign` supply all three itself.
-_NOT_OPTIONS = frozenset({"network", "demand", "include_paths"})
-
-
 class AssignmentConfig(BaseModel):
     """Assignment method and options, passed to
     :func:`transport_flow_model.assignment.assign`."""
@@ -112,7 +107,7 @@ class AssignmentConfig(BaseModel):
     method: str = "sequential"
     capacity_constrained: bool = True
     directed: bool = True
-    cost_function: dict | None = None
+    cost_model: dict | None = None
     method_options: dict = Field(default_factory=dict)
 
     def options(self, network: Network | None = None) -> dict:
@@ -132,16 +127,16 @@ class AssignmentConfig(BaseModel):
         :func:`~transport_flow_model.assign` raises when it looks the name
         up itself.
 
-        ``cost_function`` — a ``{"name": ..., **params}`` dict — is built
-        with :func:`~transport_flow_model.costs.build_cost_function`
+        ``cost_model`` — a ``{"name": ..., **params}`` dict — is built
+        with :func:`~transport_flow_model.cost_models.build_cost_model`
         against ``network`` and included the same way, so passing
-        ``network`` in is only required when ``cost_function`` is set.
+        ``network`` in is only required when ``cost_model`` is set.
 
         Only a field left at its default is dropped that way. A field the
         config *sets* is an instruction, so a method that cannot accept it
         raises :class:`ValueError` here rather than running as if it had
         not been asked for. That distinction matters most for
-        ``cost_function``: silently dropping it would assign the run with
+        ``cost_model``: silently dropping it would assign the run with
         BPR while the config asked for another curve, and nothing in the
         results would say so.
 
@@ -155,15 +150,13 @@ class AssignmentConfig(BaseModel):
             "capacity_constrained": self.capacity_constrained,
             "directed": self.directed,
         }
-        if self.cost_function is not None:
+        if self.cost_model is not None:
             if network is None:
                 raise ValueError(
-                    "AssignmentConfig.cost_function is set; options() needs "
+                    "AssignmentConfig.cost_model is set; options() needs "
                     "a network to build it"
                 )
-            name = self.cost_function["name"]
-            params = {k: v for k, v in self.cost_function.items() if k != "name"}
-            candidates["cost_function"] = build_cost_function(name, network, **params)
+            candidates["cost_model"] = build_cost_model(self.cost_model, network)
 
         backend = METHODS.get(self.method)
         if backend is not None:

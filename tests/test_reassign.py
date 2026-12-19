@@ -128,7 +128,8 @@ def test_congestion_baseline_respects_capacity():
         table.set_column(
             table.column_names.index("capacity"),
             "capacity",
-            pc.multiply(pc.cast(table["capacity"], "float64"), 0.5),
+            # Loose enough that some affected trips find room on one-way links.
+            pc.multiply(pc.cast(table["capacity"], "float64"), 2.0),
         )
     )
     base = assign(tight, demand, "congestion", include_paths=True, cost_model=model)
@@ -149,6 +150,7 @@ def test_congestion_baseline_respects_capacity():
         pc.sum(result.isolated["value"]).as_py() or 0.0
     )
     assert moved == pytest.approx(affected)
+    assert (pc.sum(result.rerouted["flow"]).as_py() or 0.0) > 0
     flows = result.link_flows.to_pandas().set_index("edge_id")
     assert flows.loc[busiest, "flow"] == pytest.approx(0.0, abs=1e-6)
     assert (flows["flow"] <= flows["capacity"] + 1e-6).all()
