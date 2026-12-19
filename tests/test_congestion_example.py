@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from transport_flow_model.assignment import _assign_congestion
+from transport_flow_model.assignment.congestion import _assign_congestion
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import paths_to_ids

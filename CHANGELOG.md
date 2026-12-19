@@ -54,6 +54,14 @@ the versioning policy in the documentation).
   link positions and `assign` converts once; a registered backend may
   write either form. `disrupt` and `sweep` reroute on link positions
   whatever the baseline used, and return paths in the baseline's form.
+- **`assignment` and `disruption` are packages:** `assignment/` has one
+  module per method (`sequential`, `congestion`, `msa`) and `results`;
+  `disruption/` has `scenarios`, `results`, `disrupt`, `sweep`, `engine`
+  and `reassign`. Public names import as before, from
+  `transport_flow_model`, `transport_flow_model.assignment` and
+  `transport_flow_model.disruption`. `transport_flow_model.reassign` is now
+  `transport_flow_model.disruption.reassign`; private helpers moved with
+  their code.
 
 ### Removed
 

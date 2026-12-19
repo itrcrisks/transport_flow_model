@@ -26,7 +26,7 @@ from transport_flow_model import (
     datasets,
     relative_gap,
 )
-from transport_flow_model.assignment import _msa_iterates
+from transport_flow_model.assignment.msa import _msa_iterates
 
 #: Most tests here deliberately run MSA on a budget too small to converge,
 #: because they are about something else (dtypes, provenance, the option

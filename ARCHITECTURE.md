@@ -14,18 +14,21 @@ Everything is under `src/transport_flow_model/`.
 
 | Module | Responsibility |
 | --- | --- |
-| `network.py` | `Network`: immutable topology plus per-link attributes as a `pyarrow.Table`; node factorization and lazily built CSR adjacency; builders from (geo)pandas, pyarrow and TNTP. |
+| `network.py` | `Network`: immutable topology plus per-link attributes as a `pyarrow.Table`; node factorization and lazily built CSR adjacency; builders from pandas, pyarrow and TNTP. |
 | `demand.py` | `Demand`: OD demand in COO form (one row per pair), with a TNTP builder that tracks zone-to-node mapping for split centroids. |
-| `assignment.py` | `assign()`, the `METHODS` registry and `register_method`; the `"sequential"` and `"msa"` backends; reserved stubs for `"fw"`, `"bfw"`, `"staq"`; `AssignmentResult` and `Provenance`. |
-| `costs.py` | Link cost (volume-delay) functions: the `CostFunction` protocol, `BPR` (travel time, integral, derivative) and `beckmann_objective()`. |
-| `convergence.py` | `relative_gap()` (convergence measure) and `link_costs()`, which evaluates the network's `BPR` cost function. |
-| `disruption.py` | `disrupt()`, `Scenario`, `LinkDelta`, `ScenarioResult`, `DisruptionResults`. |
-| `core.py` | The only module that imports the Rust extension `_core`. Wraps `allocate()`, `disrupt()`, `skim()`, `shortest_paths_from()`, `prepare()`, `prepare_disruption()`, `version()`. |
+| `assignment/` | `__init__`: `assign()`, the `METHODS` registry and `register_method`, background flow, reserved stubs for `"fw"`, `"bfw"`, `"staq"`. One module per backend: `sequential.py`, `congestion.py`, `msa.py`. `results.py`: `AssignmentResult`, `Provenance`, `LoadingReport`, `MSAReport` and the helpers that build result tables. Backends write paths as link positions; `assign` converts to ids. |
+| `cost_models.py` | Link cost models (`LinkCostModel`): `GeneralisedCost`, `Li2026GB`, `as_cost_model`, `build_cost_model`. |
+| `costs.py` | Volume-delay functions: the `CostFunction` protocol, `BPR`, `Conical`, `SpeedFlow`, and `beckmann_objective()`. |
+| `convergence.py` | `relative_gap()` (convergence measure) and `link_costs()`. |
+| `disruption/` | `scenarios.py`: `Scenario`, `LinkDelta`. `results.py`: `ScenarioResult`, `DisruptionResults`, `SweepResult`. `disrupt.py` and `sweep.py`: the entry points, both on `engine.py` (baseline preparation and the Rust engine, on link positions). `reassign.py`: `reroute="reassign"` with spillover. |
+| `paths.py` | Path tables: link positions vs ids, `sum_link_attributes`, `LinkPathIndex`, merging and pair means. |
+| `classes.py` | Demand classes carried through assignment and disruption without changing routing. |
+| `schemas.py` | Column layouts of the result tables, and their empty forms. |
+| `core.py` | The only module that imports the Rust extension `_core`. Wraps `allocate()`, `skim()`, `prepare()`, `prepare_disruption()`, `version()`. |
 | `datasets.py` | Registry of benchmark datasets with checksums and cached downloads; `BEST_KNOWN` published objective values and equilibrium flows. |
 | `io.py` | TNTP readers (`read_tntp`, `read_tntp_flows`, `TNTPInstance`). |
 | `config.py` | `RunConfig`, a pydantic schema for JSON run configs, mapping 1:1 onto the API. |
-| `radiation.py` | `RadiationModel` for OD estimation. |
-| `model.py` | Legacy tabular classes, deprecated. Kept importable while functionality is ported; `compute_losses` still comes from here. |
+| `radiation.py`, `constraints.py` | `RadiationModel` for OD estimation, and calibration against aggregate OD data. |
 
 The Rust core is in `core/src/`: `core.rs` (graph algorithms, allocation,
 disruption), `arrow_ffi.rs` (Arrow conversion), `lib.rs` (the PyO3 module).

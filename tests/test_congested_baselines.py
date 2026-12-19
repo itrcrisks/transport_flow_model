@@ -16,7 +16,7 @@ from transport_flow_model import (
     disrupt,
     sweep,
 )
-from transport_flow_model.disruption import _hard_capacity
+from transport_flow_model.disruption.engine import _hard_capacity
 
 
 @pytest.fixture

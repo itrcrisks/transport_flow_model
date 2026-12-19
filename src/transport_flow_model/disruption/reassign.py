@@ -20,6 +20,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from transport_flow_model import core
+from transport_flow_model.assignment import FLOW_EPSILON, assign
 from transport_flow_model.cost_models import (
     PROHIBITIVE_COST,
     Li2026GB,
@@ -156,8 +157,6 @@ class Reassigner:
         model = _WithoutLinks(self.model, self.function, removed_mask)
         options = dict(self.options)
         options["cost_model"] = model
-
-        from transport_flow_model.assignment import FLOW_EPSILON, assign
 
         if reachable.num_rows:
             result = assign(

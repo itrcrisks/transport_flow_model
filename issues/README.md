@@ -8,7 +8,7 @@ are listed below and passed by whatever creates the issue:
 
 Nothing here has been filed on GitHub yet. Bodies cross-reference each other by workplan ID
 (`ws2-02`) rather than issue number, since numbers are unknown before creation — the
-reserved assignment-method stubs in `assignment.py` cite those same IDs.
+reserved assignment-method stubs in `assignment/__init__.py` cite those same IDs.
 
 ## M0 — handover
 

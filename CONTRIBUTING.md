@@ -99,7 +99,7 @@ Every pull request should:
   anything under `docs/`, any docstring that appears in the API reference, or
   any behaviour a doctest exercises.
 
-Additionally, **anything touching the assignment loop** — `assignment.py`,
+Additionally, **anything touching the assignment loop** — `assignment/`,
 `convergence.py`, or the Rust core — should include a benchmark run:
 
 ```bash

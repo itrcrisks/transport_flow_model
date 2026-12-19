@@ -19,7 +19,7 @@ from transport_flow_model import (
     datasets,
     disrupt,
 )
-from transport_flow_model.reassign import _method_cost_model
+from transport_flow_model.disruption.reassign import _method_cost_model
 
 
 @pytest.fixture
