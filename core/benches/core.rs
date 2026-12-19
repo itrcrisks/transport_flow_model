@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion};
 
-use _core::arrow_ffi::{prepare_network_batches, read_network_batches};
-use _core::core::{allocate, disrupt, shortest_path, Demand, Edge, OdFlow};
+use _core::arrow_ffi::prepare_network_batches;
+use _core::core::{allocate, disrupt_with_preprocessed, skim, Demand, Edge, OdFlow};
 
 use std::sync::Arc;
 
@@ -45,8 +45,9 @@ fn repeated_demands(count: usize, destination: usize) -> Vec<Demand> {
 
 fn bench_shortest_path(c: &mut Criterion) {
     let edges = synthetic_network(250);
+    let pairs = [(0, 250)];
     c.bench_function("shortest_path_250_edges", |b| {
-        b.iter(|| shortest_path(black_box(&edges), black_box(0), black_box(250), true, None))
+        b.iter(|| skim(black_box(&edges), black_box(&pairs), true))
     });
 }
 
@@ -91,12 +92,18 @@ fn bench_disruption(c: &mut Criterion) {
             cost: 2.0,
         })
         .collect();
+    // Every path uses the failed link 0: all 100 are rerouted, at a
+    // baseline flow of 1,000 on links 0 and 1.
+    let current_edge_flows = vec![1_000.0, 1_000.0, 0.0];
+    let initial_costs = vec![(0, 2, 2.0)];
     let failed_edges = vec![0];
     c.bench_function("disrupt_reroute_100_od", |b| {
         b.iter(|| {
-            disrupt(
+            disrupt_with_preprocessed(
                 black_box(&edges),
                 black_box(&existing),
+                black_box(&current_edge_flows),
+                black_box(&initial_costs),
                 black_box(&failed_edges),
                 true,
                 true,
@@ -138,9 +145,6 @@ fn synthetic_network_batch(size: usize) -> RecordBatch {
 
 fn bench_network_parsing(c: &mut Criterion) {
     let batches = vec![synthetic_network_batch(3_000)];
-    c.bench_function("read_network_batches_3000_edges", |b| {
-        b.iter(|| read_network_batches(black_box(&batches)).expect("readable"))
-    });
     c.bench_function("prepare_network_batches_3000_edges", |b| {
         b.iter(|| prepare_network_batches(black_box(&batches)).expect("preparable"))
     });

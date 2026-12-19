@@ -320,6 +320,6 @@ def _to_table(data: pa.Table | pa.RecordBatch | pd.DataFrame) -> pa.Table:
     )
 
 
-def _from_ffi_stream(data: object) -> pa.Table:
-    reader = pa.RecordBatchReader._import_from_c_capsule(data)
+def _from_ffi_stream(reader: pa.RecordBatchReader) -> pa.Table:
+    """A table the extension returned, as a record batch reader."""
     return reader.read_all()

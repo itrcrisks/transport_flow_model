@@ -10,7 +10,7 @@ path = "core/src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-arrow = { version = "59.0.0", default-features = false, features = ["ffi", "ipc"] }
+arrow = { version = "60.2.0", default-features = false, features = ["ffi", "ipc", "pyarrow"] }
 pyo3 = { version = "0.29.0", features = ["abi3-py310", "extension-module"] }
 rayon = "1.10"
 

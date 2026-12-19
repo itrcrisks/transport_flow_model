@@ -235,6 +235,12 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- **Rust core:** arrow 60. Tables cross into Rust through arrow's own
+  pyarrow bridge rather than hand-written capsule code (no `unsafe` left in
+  the Arrow layer), and come back as `pyarrow.RecordBatchReader`s. Numeric
+  and id columns are cast once per batch with arrow's cast kernel, and path
+  columns read once per batch rather than per row (string networks
+  prepare about 20% faster). The Rust benchmarks build again.
 - Fixed-cost `disrupt` runs on the same Rust engine as `sweep`, so the two
   share one implementation of rerouting, repricing and losses. Rows of the
   `losses` table come in OD-pair order.

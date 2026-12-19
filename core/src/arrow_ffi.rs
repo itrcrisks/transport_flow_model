@@ -1,266 +1,153 @@
 use std::collections::HashMap;
-use std::ffi::c_void;
-use std::hash::{Hash, Hasher};
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, Float32Array, Float64Array, Int16Array, Int16Builder, Int32Array,
-    Int32Builder, Int64Array, Int64Builder, Int8Array, Int8Builder, LargeListArray,
-    LargeStringArray, LargeStringBuilder, ListArray, ListBuilder, StringArray, StringBuilder,
-    UInt16Array, UInt16Builder, UInt32Array, UInt32Builder, UInt64Array, UInt64Builder, UInt8Array,
-    UInt8Builder,
+    Array, ArrayRef, AsArray, Float64Array, GenericStringArray, GenericStringBuilder, Int32Array,
+    Int64Array, LargeStringArray, ListArray, OffsetSizeTrait, RecordBatchIterator,
+    RecordBatchReader, StringArray, UInt64Array,
 };
+use arrow::buffer::{NullBuffer, OffsetBuffer};
+use arrow::compute::{cast, cast_with_options, CastOptions};
 use arrow::datatypes::{DataType, Field, Schema};
-use arrow::error::ArrowError;
-use arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
-use arrow::record_batch::{RecordBatch, RecordBatchIterator};
-use pyo3::ffi;
+use arrow::pyarrow::{FromPyArrow, IntoPyArrow, Table};
+use arrow::record_batch::RecordBatch;
 use pyo3::prelude::*;
-use pyo3::types::PyCapsuleMethods;
-use pyo3::types::{PyAny, PyBool, PyCapsule};
+use pyo3::types::{PyAny, PyBool};
 
-use crate::core::{AllocationOutput, Demand, DisruptionOutput, Edge, EdgeFlow, Loss, OdFlow};
+use crate::core::{AllocationOutput, Demand, Edge, EdgeFlow, Loss, OdFlow};
 
+/// Which ids match which: any string type matches any other, and integers
+/// match integers of the same signedness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum IdKind {
-    Utf8,
-    LargeUtf8,
-    Int8,
-    Int16,
-    Int32,
-    Int64,
-    UInt8,
-    UInt16,
-    UInt32,
-    UInt64,
+enum IdFamily {
+    String,
+    Signed,
+    Unsigned,
+}
+
+impl IdFamily {
+    fn name(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Signed => "signed integer",
+            Self::Unsigned => "unsigned integer",
+        }
+    }
+}
+
+/// The type of an id column (nodes or links): its family, and the Arrow type
+/// it was read as, which outputs are written back in.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct IdKind {
+    family: IdFamily,
+    data_type: DataType,
 }
 
 impl IdKind {
-    fn logical_name(self) -> &'static str {
-        match self {
-            Self::Utf8 | Self::LargeUtf8 => "string",
-            Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64 => "signed integer",
-            Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64 => "unsigned integer",
-        }
-    }
-
-    fn is_compatible_with(self, other: Self) -> bool {
-        matches!(
-            (self, other),
-            (Self::Utf8 | Self::LargeUtf8, Self::Utf8 | Self::LargeUtf8)
-                | (
-                    Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64,
-                    Self::Int8 | Self::Int16 | Self::Int32 | Self::Int64
-                )
-                | (
-                    Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64,
-                    Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64
-                )
-        )
-    }
-
-    fn data_type(self) -> DataType {
-        match self {
-            Self::Utf8 => DataType::Utf8,
-            Self::LargeUtf8 => DataType::LargeUtf8,
-            Self::Int8 => DataType::Int8,
-            Self::Int16 => DataType::Int16,
-            Self::Int32 => DataType::Int32,
-            Self::Int64 => DataType::Int64,
-            Self::UInt8 => DataType::UInt8,
-            Self::UInt16 => DataType::UInt16,
-            Self::UInt32 => DataType::UInt32,
-            Self::UInt64 => DataType::UInt64,
-        }
+    /// The id kind of `data_type`, or `None` for a type ids cannot have.
+    fn of(data_type: &DataType) -> Option<Self> {
+        let family = match data_type {
+            DataType::Utf8 | DataType::LargeUtf8 => IdFamily::String,
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
+                IdFamily::Signed
+            }
+            DataType::UInt8 | DataType::UInt16 | DataType::UInt32 | DataType::UInt64 => {
+                IdFamily::Unsigned
+            }
+            _ => return None,
+        };
+        Some(Self {
+            family,
+            data_type: data_type.clone(),
+        })
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// An id as the caller wrote it, widened to 64 bits for integers.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum ExternalId {
     String(String),
     Signed(i64),
     Unsigned(u64),
 }
 
-impl Hash for ExternalId {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        match self {
-            Self::String(value) => {
-                0u8.hash(state);
-                value.hash(state);
-            }
-            Self::Signed(value) => {
-                1u8.hash(state);
-                value.hash(state);
-            }
-            Self::Unsigned(value) => {
-                2u8.hash(state);
-                value.hash(state);
-            }
-        }
-    }
+/// An id column, read once per batch: strings as they are, integers widened
+/// to 64 bits.
+struct IdColumn {
+    kind: IdKind,
+    values: IdValues,
 }
 
-enum IdColumn<'a> {
-    Utf8(&'a StringArray),
-    LargeUtf8(&'a LargeStringArray),
-    Int8(&'a Int8Array),
-    Int16(&'a Int16Array),
-    Int32(&'a Int32Array),
-    Int64(&'a Int64Array),
-    UInt8(&'a UInt8Array),
-    UInt16(&'a UInt16Array),
-    UInt32(&'a UInt32Array),
-    UInt64(&'a UInt64Array),
+enum IdValues {
+    Utf8(StringArray),
+    LargeUtf8(LargeStringArray),
+    Signed(Int64Array),
+    Unsigned(UInt64Array),
 }
 
-impl<'a> IdColumn<'a> {
-    fn new(array: &'a dyn Array, name: &str) -> Result<Self, String> {
-        match array.data_type() {
-            DataType::Utf8 => Ok(Self::Utf8(
-                array.as_any().downcast_ref::<StringArray>().unwrap(),
-            )),
-            DataType::LargeUtf8 => Ok(Self::LargeUtf8(
-                array.as_any().downcast_ref::<LargeStringArray>().unwrap(),
-            )),
-            DataType::Int8 => Ok(Self::Int8(
-                array.as_any().downcast_ref::<Int8Array>().unwrap(),
-            )),
-            DataType::Int16 => Ok(Self::Int16(
-                array.as_any().downcast_ref::<Int16Array>().unwrap(),
-            )),
-            DataType::Int32 => Ok(Self::Int32(
-                array.as_any().downcast_ref::<Int32Array>().unwrap(),
-            )),
-            DataType::Int64 => Ok(Self::Int64(
-                array.as_any().downcast_ref::<Int64Array>().unwrap(),
-            )),
-            DataType::UInt8 => Ok(Self::UInt8(
-                array.as_any().downcast_ref::<UInt8Array>().unwrap(),
-            )),
-            DataType::UInt16 => Ok(Self::UInt16(
-                array.as_any().downcast_ref::<UInt16Array>().unwrap(),
-            )),
-            DataType::UInt32 => Ok(Self::UInt32(
-                array.as_any().downcast_ref::<UInt32Array>().unwrap(),
-            )),
-            DataType::UInt64 => Ok(Self::UInt64(
-                array.as_any().downcast_ref::<UInt64Array>().unwrap(),
-            )),
-            _ => Err(format!(
+impl IdColumn {
+    fn new(array: &dyn Array, name: &str) -> Result<Self, String> {
+        let kind = IdKind::of(array.data_type()).ok_or_else(|| {
+            format!(
                 "column {name} has unsupported id type {}; supported id types are string and integer",
                 array.data_type()
-            )),
-        }
-    }
-
-    fn kind(&self) -> IdKind {
-        match self {
-            Self::Utf8(_) => IdKind::Utf8,
-            Self::LargeUtf8(_) => IdKind::LargeUtf8,
-            Self::Int8(_) => IdKind::Int8,
-            Self::Int16(_) => IdKind::Int16,
-            Self::Int32(_) => IdKind::Int32,
-            Self::Int64(_) => IdKind::Int64,
-            Self::UInt8(_) => IdKind::UInt8,
-            Self::UInt16(_) => IdKind::UInt16,
-            Self::UInt32(_) => IdKind::UInt32,
-            Self::UInt64(_) => IdKind::UInt64,
-        }
+            )
+        })?;
+        let values = match kind.family {
+            IdFamily::String => match array.as_string_opt::<i32>() {
+                Some(values) => IdValues::Utf8(values.clone()),
+                None => IdValues::LargeUtf8(array.as_string::<i64>().clone()),
+            },
+            IdFamily::Signed => {
+                IdValues::Signed(cast_to(array, &DataType::Int64)?.as_primitive().clone())
+            }
+            IdFamily::Unsigned => {
+                IdValues::Unsigned(cast_to(array, &DataType::UInt64)?.as_primitive().clone())
+            }
+        };
+        Ok(Self { kind, values })
     }
 
     fn value(&self, name: &str, row: usize) -> Result<ExternalId, String> {
-        if self.is_null(row) {
+        let valid = match &self.values {
+            IdValues::Utf8(array) => array.is_valid(row),
+            IdValues::LargeUtf8(array) => array.is_valid(row),
+            IdValues::Signed(array) => array.is_valid(row),
+            IdValues::Unsigned(array) => array.is_valid(row),
+        };
+        if !valid {
             return Err(format!("column {name} cannot contain null id values"));
         }
-        Ok(match self {
-            Self::Utf8(array) => ExternalId::String(array.value(row).to_string()),
-            Self::LargeUtf8(array) => ExternalId::String(array.value(row).to_string()),
-            Self::Int8(array) => ExternalId::Signed(array.value(row) as i64),
-            Self::Int16(array) => ExternalId::Signed(array.value(row) as i64),
-            Self::Int32(array) => ExternalId::Signed(array.value(row) as i64),
-            Self::Int64(array) => ExternalId::Signed(array.value(row)),
-            Self::UInt8(array) => ExternalId::Unsigned(array.value(row) as u64),
-            Self::UInt16(array) => ExternalId::Unsigned(array.value(row) as u64),
-            Self::UInt32(array) => ExternalId::Unsigned(array.value(row) as u64),
-            Self::UInt64(array) => ExternalId::Unsigned(array.value(row)),
+        Ok(match &self.values {
+            IdValues::Utf8(array) => ExternalId::String(array.value(row).to_string()),
+            IdValues::LargeUtf8(array) => ExternalId::String(array.value(row).to_string()),
+            IdValues::Signed(array) => ExternalId::Signed(array.value(row)),
+            IdValues::Unsigned(array) => ExternalId::Unsigned(array.value(row)),
         })
     }
-
-    fn is_null(&self, row: usize) -> bool {
-        match self {
-            Self::Utf8(array) => array.is_null(row),
-            Self::LargeUtf8(array) => array.is_null(row),
-            Self::Int8(array) => array.is_null(row),
-            Self::Int16(array) => array.is_null(row),
-            Self::Int32(array) => array.is_null(row),
-            Self::Int64(array) => array.is_null(row),
-            Self::UInt8(array) => array.is_null(row),
-            Self::UInt16(array) => array.is_null(row),
-            Self::UInt32(array) => array.is_null(row),
-            Self::UInt64(array) => array.is_null(row),
-        }
-    }
 }
 
-/// A numeric column resolved and downcast once per batch.
-///
-/// Mirrors [`IdColumn`]: the row loops that build `Edge`, `Demand` and
-/// `OdFlow` values used to call `column_by_name` and walk a `downcast_ref`
-/// chain for every cell, which dominated the cost of parsing a network.
-enum NumericColumn<'a> {
-    Float64(&'a Float64Array),
-    Float32(&'a Float32Array),
-    Int8(&'a Int8Array),
-    Int16(&'a Int16Array),
-    Int32(&'a Int32Array),
-    Int64(&'a Int64Array),
-    UInt8(&'a UInt8Array),
-    UInt16(&'a UInt16Array),
-    UInt32(&'a UInt32Array),
-    UInt64(&'a UInt64Array),
+/// `array` cast to `data_type` (a no-op when it already is).
+fn cast_to(array: &dyn Array, data_type: &DataType) -> Result<ArrayRef, String> {
+    cast(array, data_type).map_err(|error| error.to_string())
 }
 
-impl<'a> NumericColumn<'a> {
-    fn new(array: &'a dyn Array, name: &str) -> Result<Self, String> {
-        match array.data_type() {
-            DataType::Float64 => Ok(Self::Float64(
-                array.as_any().downcast_ref::<Float64Array>().unwrap(),
-            )),
-            DataType::Float32 => Ok(Self::Float32(
-                array.as_any().downcast_ref::<Float32Array>().unwrap(),
-            )),
-            DataType::Int8 => Ok(Self::Int8(
-                array.as_any().downcast_ref::<Int8Array>().unwrap(),
-            )),
-            DataType::Int16 => Ok(Self::Int16(
-                array.as_any().downcast_ref::<Int16Array>().unwrap(),
-            )),
-            DataType::Int32 => Ok(Self::Int32(
-                array.as_any().downcast_ref::<Int32Array>().unwrap(),
-            )),
-            DataType::Int64 => Ok(Self::Int64(
-                array.as_any().downcast_ref::<Int64Array>().unwrap(),
-            )),
-            DataType::UInt8 => Ok(Self::UInt8(
-                array.as_any().downcast_ref::<UInt8Array>().unwrap(),
-            )),
-            DataType::UInt16 => Ok(Self::UInt16(
-                array.as_any().downcast_ref::<UInt16Array>().unwrap(),
-            )),
-            DataType::UInt32 => Ok(Self::UInt32(
-                array.as_any().downcast_ref::<UInt32Array>().unwrap(),
-            )),
-            DataType::UInt64 => Ok(Self::UInt64(
-                array.as_any().downcast_ref::<UInt64Array>().unwrap(),
-            )),
-            _ => Err(format!("column {name} must be numeric")),
+/// A numeric column, cast once per batch to `float64`, so the row loops that
+/// build `Edge`, `Demand` and `OdFlow` values read plain floats.
+struct NumericColumn(Float64Array);
+
+impl NumericColumn {
+    fn new(array: &dyn Array, name: &str) -> Result<Self, String> {
+        if !array.data_type().is_numeric() {
+            return Err(format!("column {name} must be numeric"));
         }
+        Ok(Self(
+            cast_to(array, &DataType::Float64)?.as_primitive().clone(),
+        ))
     }
 
     /// Resolve `name` in `batch`, or `None` when the column is absent.
-    fn optional(batch: &'a RecordBatch, name: &str) -> Result<Option<Self>, String> {
+    fn optional(batch: &RecordBatch, name: &str) -> Result<Option<Self>, String> {
         match batch.column_by_name(name) {
             Some(array) => Self::new(array.as_ref(), name).map(Some),
             None => Ok(None),
@@ -268,63 +155,78 @@ impl<'a> NumericColumn<'a> {
     }
 
     /// Resolve `name` in `batch`, erroring when the column is absent.
-    fn required(batch: &'a RecordBatch, name: &str) -> Result<Self, String> {
+    fn required(batch: &RecordBatch, name: &str) -> Result<Self, String> {
         Self::new(required_column(batch, name)?.as_ref(), name)
     }
 
-    fn is_null(&self, row: usize) -> bool {
-        match self {
-            Self::Float64(array) => array.is_null(row),
-            Self::Float32(array) => array.is_null(row),
-            Self::Int8(array) => array.is_null(row),
-            Self::Int16(array) => array.is_null(row),
-            Self::Int32(array) => array.is_null(row),
-            Self::Int64(array) => array.is_null(row),
-            Self::UInt8(array) => array.is_null(row),
-            Self::UInt16(array) => array.is_null(row),
-            Self::UInt32(array) => array.is_null(row),
-            Self::UInt64(array) => array.is_null(row),
-        }
-    }
-
-    fn value_unchecked(&self, row: usize) -> f64 {
-        match self {
-            Self::Float64(array) => array.value(row),
-            Self::Float32(array) => array.value(row) as f64,
-            Self::Int8(array) => array.value(row) as f64,
-            Self::Int16(array) => array.value(row) as f64,
-            Self::Int32(array) => array.value(row) as f64,
-            Self::Int64(array) => array.value(row) as f64,
-            Self::UInt8(array) => array.value(row) as f64,
-            Self::UInt16(array) => array.value(row) as f64,
-            Self::UInt32(array) => array.value(row) as f64,
-            Self::UInt64(array) => array.value(row) as f64,
-        }
+    /// Value at `row`, `None` when null.
+    fn get(&self, row: usize) -> Option<f64> {
+        self.0.is_valid(row).then(|| self.0.value(row))
     }
 
     /// Value at `row`; nulls are an error.
     fn value(&self, name: &str, row: usize) -> Result<f64, String> {
-        if self.is_null(row) {
-            return Err(format!("column {name} cannot contain null values"));
-        }
-        Ok(self.value_unchecked(row))
+        self.get(row)
+            .ok_or_else(|| format!("column {name} cannot contain null values"))
     }
 }
 
 /// Value at `row` from an optional column, falling back to `default` when the
 /// column is absent or the value is null.
 fn numeric_or_default(column: Option<&NumericColumn>, row: usize, default: f64) -> f64 {
-    match column {
-        Some(column) if !column.is_null(row) => column.value_unchecked(row),
-        _ => default,
-    }
+    optional_numeric(column, row).unwrap_or(default)
 }
 
 /// Value at `row` from an optional column, `None` when absent or null.
 fn optional_numeric(column: Option<&NumericColumn>, row: usize) -> Option<f64> {
-    match column {
-        Some(column) if !column.is_null(row) => Some(column.value_unchecked(row)),
-        _ => None,
+    column.and_then(|column| column.get(row))
+}
+
+/// A list column (`List` or `LargeList`), read once per batch: where each
+/// row's items start and end in `values`.
+struct ListColumn {
+    offsets: Vec<usize>,
+    values: ArrayRef,
+    nulls: Option<NullBuffer>,
+}
+
+impl ListColumn {
+    fn new(array: &dyn Array, not_a_list: &str) -> Result<Self, String> {
+        let (offsets, values, nulls) = if let Some(list) = array.as_list_opt::<i32>() {
+            (
+                list.offsets()
+                    .iter()
+                    .map(|offset| *offset as usize)
+                    .collect(),
+                list.values().clone(),
+                list.nulls().cloned(),
+            )
+        } else if let Some(list) = array.as_list_opt::<i64>() {
+            (
+                list.offsets()
+                    .iter()
+                    .map(|offset| *offset as usize)
+                    .collect(),
+                list.values().clone(),
+                list.nulls().cloned(),
+            )
+        } else {
+            return Err(not_a_list.to_string());
+        };
+        Ok(Self {
+            offsets,
+            values,
+            nulls,
+        })
+    }
+
+    fn is_null(&self, row: usize) -> bool {
+        self.nulls.as_ref().is_some_and(|nulls| nulls.is_null(row))
+    }
+
+    /// Positions in `values` of row `row`'s items.
+    fn range(&self, row: usize) -> std::ops::Range<usize> {
+        self.offsets[row]..self.offsets[row + 1]
     }
 }
 
@@ -353,64 +255,19 @@ pub struct DisruptionInputs {
     pub initial_costs_by_od: Vec<(usize, usize, f64)>,
 }
 
-unsafe extern "C" fn drop_arrow_array_stream_capsule(capsule: *mut ffi::PyObject) {
-    let ptr = unsafe { ffi::PyCapsule_GetPointer(capsule, c"arrow_array_stream".as_ptr()) };
-    if ptr.is_null() {
-        return;
-    }
-
-    unsafe {
-        drop(Box::from_raw(ptr.cast::<FFI_ArrowArrayStream>()));
-    }
-}
-
 fn read_batches_from_pyarrow_table(table: &Bound<'_, PyAny>) -> Result<Vec<RecordBatch>, String> {
-    let stream_obj = table
-        .call_method0("__arrow_c_stream__")
-        .map_err(|error| error.to_string())?;
-    let capsule = stream_obj
-        .cast_into::<PyCapsule>()
-        .map_err(|error| error.to_string())?;
-    let stream_ptr = capsule
-        .pointer_checked(Some(c"arrow_array_stream"))
-        .map_err(|error| error.to_string())?;
-
-    let reader = unsafe {
-        ArrowArrayStreamReader::from_raw(stream_ptr.as_ptr().cast::<FFI_ArrowArrayStream>())
-    }
-    .map_err(|error| error.to_string())?;
-
-    let batches = reader
-        .collect::<Result<Vec<RecordBatch>, ArrowError>>()
-        .map_err(|error| error.to_string())?;
+    let (batches, _) = Table::from_pyarrow_bound(table)
+        .map_err(|error| error.to_string())?
+        .into_inner();
     Ok(batches)
 }
 
-fn batches_to_pyarrow_stream<'py>(
-    py: Python<'py>,
-    batches: Vec<RecordBatch>,
-) -> Result<Bound<'py, PyAny>, String> {
-    let schema = batches
-        .first()
-        .map(|batch| batch.schema())
-        .ok_or_else(|| "cannot export empty record batch stream".to_string())?;
-    let iter = batches.into_iter().map(Ok);
-    let reader = Box::new(RecordBatchIterator::new(iter, schema));
-    let stream = FFI_ArrowArrayStream::new(reader);
-
-    let stream_ptr = NonNull::new(Box::into_raw(Box::new(stream)).cast::<c_void>())
-        .ok_or_else(|| "failed to allocate Arrow stream capsule".to_string())?;
-    let capsule = unsafe {
-        PyCapsule::new_with_pointer_and_destructor(
-            py,
-            stream_ptr,
-            c"arrow_array_stream",
-            Some(drop_arrow_array_stream_capsule),
-        )
-    }
-    .map_err(|error| error.to_string())?;
-
-    Ok(capsule.into_any())
+/// A batch as a `pyarrow.RecordBatchReader`, which Python reads in full.
+fn batch_to_pyarrow(py: Python<'_>, batch: RecordBatch) -> Result<Bound<'_, PyAny>, String> {
+    let schema = batch.schema();
+    let reader: Box<dyn RecordBatchReader + Send> =
+        Box::new(RecordBatchIterator::new(vec![Ok(batch)], schema));
+    reader.into_pyarrow(py).map_err(|error| error.to_string())
 }
 
 pub fn prepare_network_ffi(table: &Bound<'_, PyAny>) -> Result<PreparedNetwork, String> {
@@ -434,13 +291,6 @@ pub fn prepare_od_paths_ffi(
     prepare_od_paths_batches(&batches, network)
 }
 
-pub fn decode_failed_edges_ffi(
-    failed_edges: &Bound<'_, PyAny>,
-    network: &PreparedNetwork,
-) -> Result<Vec<usize>, String> {
-    decode_failed_edges(failed_edges, network)
-}
-
 pub fn prepare_skim_pairs_ffi(
     table: &Bound<'_, PyAny>,
     network: &mut PreparedNetwork,
@@ -449,16 +299,19 @@ pub fn prepare_skim_pairs_ffi(
     prepare_skim_pairs_batches(&batches, network)
 }
 
+/// Three Arrow streams: the tables of an allocation.
+pub type ThreeStreams<'py> = (Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>);
+
 pub fn allocation_to_ffi<'py>(
     py: Python<'py>,
     output: &AllocationOutput,
     network: &PreparedNetwork,
-) -> Result<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>), String> {
+) -> Result<ThreeStreams<'py>, String> {
     let (od_flows, network_flows, unassigned_od) = allocation_to_batches(output, network)?;
     Ok((
-        batches_to_pyarrow_stream(py, vec![od_flows])?,
-        batches_to_pyarrow_stream(py, vec![network_flows])?,
-        batches_to_pyarrow_stream(py, vec![unassigned_od])?,
+        batch_to_pyarrow(py, od_flows)?,
+        batch_to_pyarrow(py, network_flows)?,
+        batch_to_pyarrow(py, unassigned_od)?,
     ))
 }
 
@@ -469,21 +322,6 @@ pub type FourStreams<'py> = (
     Bound<'py, PyAny>,
     Bound<'py, PyAny>,
 );
-
-pub fn disruption_to_ffi<'py>(
-    py: Python<'py>,
-    output: &DisruptionOutput,
-    network: &PreparedNetwork,
-) -> Result<FourStreams<'py>, String> {
-    let (rerouted_flows, network_flows, isolated_od, losses) =
-        disruption_to_batches(output, network)?;
-    Ok((
-        batches_to_pyarrow_stream(py, vec![rerouted_flows])?,
-        batches_to_pyarrow_stream(py, vec![network_flows])?,
-        batches_to_pyarrow_stream(py, vec![isolated_od])?,
-        batches_to_pyarrow_stream(py, vec![losses])?,
-    ))
-}
 
 pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, String> {
     let node_kind = first_id_kind(batches, "edge_from")?;
@@ -498,9 +336,9 @@ pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwor
         let from = id_column(batch, "edge_from")?;
         let to = id_column(batch, "edge_to")?;
         let id = id_column(batch, "edge_id")?;
-        ensure_compatible_id_kind("edge_from", node_kind, "edge_from", from.kind())?;
-        ensure_compatible_id_kind("edge_to", node_kind, "edge_to", to.kind())?;
-        ensure_compatible_id_kind("edge_id", edge_kind, "edge_id", id.kind())?;
+        ensure_compatible_id_kind("edge_from", &node_kind, "edge_from", &from.kind)?;
+        ensure_compatible_id_kind("edge_to", &node_kind, "edge_to", &to.kind)?;
+        ensure_compatible_id_kind("edge_id", &edge_kind, "edge_id", &id.kind)?;
         let cost = NumericColumn::optional(batch, "cost")?;
         let capacity = NumericColumn::optional(batch, "capacity")?;
         let flow = NumericColumn::optional(batch, "flow")?;
@@ -556,12 +394,12 @@ fn prepare_demands_batches(
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
         let destinations = id_column(batch, "destination_id")?;
-        ensure_compatible_id_kind("origin_id", network.node_kind, "edge_from", origins.kind())?;
+        ensure_compatible_id_kind("origin_id", &network.node_kind, "edge_from", &origins.kind)?;
         ensure_compatible_id_kind(
             "destination_id",
-            network.node_kind,
+            &network.node_kind,
             "edge_from",
-            destinations.kind(),
+            &destinations.kind,
         )?;
         let flows = NumericColumn::required(batch, "flow")?;
         for row in 0..batch.num_rows() {
@@ -585,12 +423,12 @@ fn prepare_skim_pairs_batches(
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
         let destinations = id_column(batch, "destination_id")?;
-        ensure_compatible_id_kind("origin_id", network.node_kind, "edge_from", origins.kind())?;
+        ensure_compatible_id_kind("origin_id", &network.node_kind, "edge_from", &origins.kind)?;
         ensure_compatible_id_kind(
             "destination_id",
-            network.node_kind,
+            &network.node_kind,
             "edge_from",
-            destinations.kind(),
+            &destinations.kind,
         )?;
         for row in 0..batch.num_rows() {
             let origin = network.intern_node_id(origins.value("origin_id", row)?);
@@ -691,24 +529,23 @@ fn prepare_od_paths_batches(
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
         let destinations = id_column(batch, "destination_id")?;
-        ensure_compatible_id_kind("origin_id", network.node_kind, "edge_from", origins.kind())?;
+        ensure_compatible_id_kind("origin_id", &network.node_kind, "edge_from", &origins.kind)?;
         ensure_compatible_id_kind(
             "destination_id",
-            network.node_kind,
+            &network.node_kind,
             "edge_from",
-            destinations.kind(),
+            &destinations.kind,
         )?;
         // Paths are link ids (`edge_path`) or link positions
         // (`edge_index_path`); outputs follow the form of the input.
-        let index_paths = batch.column_by_name(INDEX_PATH_COLUMN).cloned();
-        network.index_paths = index_paths.is_some();
-        let edge_paths = match &index_paths {
-            Some(paths) => paths.clone(),
-            None => {
-                let paths = required_column(batch, "edge_path")?;
-                ensure_edge_path_kind(paths.as_ref(), network.edge_kind)?;
-                paths.clone()
-            }
+        network.index_paths = batch.column_by_name(INDEX_PATH_COLUMN).is_some();
+        let paths = if network.index_paths {
+            PathColumn::positions(required_column(batch, INDEX_PATH_COLUMN)?.as_ref())?
+        } else {
+            PathColumn::ids(
+                required_column(batch, "edge_path")?.as_ref(),
+                &network.edge_kind,
+            )?
         };
         let flow_column = NumericColumn::required(batch, "flow")?;
         let cost_column = NumericColumn::required(batch, "cost")?;
@@ -718,11 +555,7 @@ fn prepare_od_paths_batches(
             let destination = network.intern_node_id(destinations.value("destination_id", row)?);
             let flow = flow_column.value("flow", row)?;
             let cost = cost_column.value("cost", row)?;
-            let edge_path = if index_paths.is_some() {
-                index_path_value(edge_paths.as_ref(), row, n_links)?
-            } else {
-                external_edge_path_value(edge_paths.as_ref(), row, network)?
-            };
+            let edge_path = paths.row(row, network)?;
 
             for edge_id in &edge_path {
                 current_edge_flows[*edge_id] += flow;
@@ -907,221 +740,152 @@ pub fn decode_edge_ids_ffi(
     let mut decoded = Vec::new();
     for value in iterator {
         let value = value.map_err(|error| error.to_string())?;
-        let external_id = py_external_id(&value, network.edge_kind)?;
+        let external_id = py_external_id(&value, &network.edge_kind)?;
         decoded.push(network.edge_id_to_internal.get(&external_id).copied());
     }
     Ok(decoded)
 }
 
 /// Arrow streams for a sweep scenario's detail: rerouted, isolated, losses
-/// and repriced tables, as for [`disruption_to_ffi`].
+/// and repriced tables.
 pub fn scenario_detail_to_ffi<'py>(
     py: Python<'py>,
     detail: &crate::sweep::ScenarioDetail,
     network: &PreparedNetwork,
 ) -> Result<FourStreams<'py>, String> {
     Ok((
-        batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.rerouted, network)?])?,
-        batches_to_pyarrow_stream(
+        batch_to_pyarrow(py, od_flows_batch(&detail.rerouted, network)?)?,
+        batch_to_pyarrow(
             py,
-            vec![demands_batch(
-                &detail.isolated,
-                &detail.isolated_reasons,
-                network,
-            )?],
+            demands_batch(&detail.isolated, &detail.isolated_reasons, network)?,
         )?,
-        batches_to_pyarrow_stream(py, vec![losses_batch(&detail.losses, network)?])?,
-        batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.repriced, network)?])?,
+        batch_to_pyarrow(py, losses_batch(&detail.losses, network)?)?,
+        batch_to_pyarrow(py, od_flows_batch(&detail.repriced, network)?)?,
     ))
 }
 
-fn decode_failed_edges(
-    failed_edges: &Bound<'_, PyAny>,
-    network: &PreparedNetwork,
-) -> Result<Vec<usize>, String> {
-    let iterator = failed_edges
-        .try_iter()
-        .map_err(|_| "failed_edges must be an iterable of edge ids".to_string())?;
-    let mut decoded = Vec::new();
-    for value in iterator {
-        let value = value.map_err(|error| error.to_string())?;
-        let external_id = py_external_id(&value, network.edge_kind)?;
-        if let Some(edge_id) = network.edge_id_to_internal.get(&external_id) {
-            decoded.push(*edge_id);
-        }
-    }
-    Ok(decoded)
-}
-
-fn py_external_id(value: &Bound<'_, PyAny>, kind: IdKind) -> Result<ExternalId, String> {
+fn py_external_id(value: &Bound<'_, PyAny>, kind: &IdKind) -> Result<ExternalId, String> {
     if value.is_instance_of::<PyBool>() {
         return Err("failed_edges values must match the network edge_id type".to_string());
     }
-    match kind {
-        IdKind::Utf8 | IdKind::LargeUtf8 => value
-            .extract::<String>()
-            .map(ExternalId::String)
-            .map_err(|_| "failed_edges values must be strings".to_string()),
-        IdKind::Int8 | IdKind::Int16 | IdKind::Int32 | IdKind::Int64 => value
-            .extract::<i64>()
-            .map(ExternalId::Signed)
-            .map_err(|_| "failed_edges values must be signed integers".to_string()),
-        IdKind::UInt8 | IdKind::UInt16 | IdKind::UInt32 | IdKind::UInt64 => value
-            .extract::<u64>()
-            .map(ExternalId::Unsigned)
-            .map_err(|_| "failed_edges values must be unsigned integers".to_string()),
+    let wrong_type = || format!("failed_edges values must be {}s", kind.family.name());
+    match kind.family {
+        IdFamily::String => value.extract::<String>().map(ExternalId::String),
+        IdFamily::Signed => value.extract::<i64>().map(ExternalId::Signed),
+        IdFamily::Unsigned => value.extract::<u64>().map(ExternalId::Unsigned),
     }
+    .map_err(|_| wrong_type())
 }
 
 fn first_id_kind(batches: &[RecordBatch], name: &str) -> Result<IdKind, String> {
     let batch = batches
         .first()
         .ok_or_else(|| "input table must contain at least one record batch".to_string())?;
-    id_column(batch, name).map(|column| column.kind())
+    id_column(batch, name).map(|column| column.kind)
 }
 
-fn id_column<'a>(batch: &'a RecordBatch, name: &str) -> Result<IdColumn<'a>, String> {
+fn id_column(batch: &RecordBatch, name: &str) -> Result<IdColumn, String> {
     let array = required_column(batch, name)?;
     IdColumn::new(array.as_ref(), name)
 }
 
 fn ensure_compatible_id_kind(
     name: &str,
-    expected: IdKind,
+    expected: &IdKind,
     expected_name: &str,
-    actual: IdKind,
+    actual: &IdKind,
 ) -> Result<(), String> {
-    if expected.is_compatible_with(actual) {
+    if expected.family == actual.family {
         Ok(())
     } else {
         Err(format!(
             "column {name} id type ({}) must match column {expected_name} id type ({})",
-            actual.logical_name(),
-            expected.logical_name()
+            actual.family.name(),
+            expected.family.name()
         ))
     }
 }
 
-fn ensure_edge_path_kind(array: &dyn Array, edge_kind: IdKind) -> Result<(), String> {
-    let value_type = match array.data_type() {
-        DataType::List(field) | DataType::LargeList(field) => field.data_type(),
-        _ => {
-            return Err("edge_path must be a list of edge ids".to_string());
+/// A batch's paths, as link positions (`edge_index_path`) or link ids
+/// (`edge_path`), read once per batch.
+enum PathColumn {
+    Positions(ListColumn, Int64Array),
+    Ids(ListColumn, IdColumn),
+}
+
+impl PathColumn {
+    fn positions(array: &dyn Array) -> Result<Self, String> {
+        let list = ListColumn::new(
+            array,
+            &format!("{INDEX_PATH_COLUMN} must be a list of link positions"),
+        )?;
+        if !matches!(
+            list.values.data_type(),
+            DataType::Int32 | DataType::Int64 | DataType::UInt32
+        ) {
+            return Err(format!(
+                "{INDEX_PATH_COLUMN} values must be int32, int64 or uint32 link positions"
+            ));
         }
-    };
-    let values_kind = id_kind_from_data_type(value_type).ok_or_else(|| {
-        "edge_path list values have unsupported id type; supported id types are string and integer"
-            .to_string()
-    })?;
-    ensure_compatible_id_kind("edge_path", edge_kind, "edge_id", values_kind)
-}
-
-fn id_kind_from_data_type(data_type: &DataType) -> Option<IdKind> {
-    match data_type {
-        DataType::Utf8 => Some(IdKind::Utf8),
-        DataType::LargeUtf8 => Some(IdKind::LargeUtf8),
-        DataType::Int8 => Some(IdKind::Int8),
-        DataType::Int16 => Some(IdKind::Int16),
-        DataType::Int32 => Some(IdKind::Int32),
-        DataType::Int64 => Some(IdKind::Int64),
-        DataType::UInt8 => Some(IdKind::UInt8),
-        DataType::UInt16 => Some(IdKind::UInt16),
-        DataType::UInt32 => Some(IdKind::UInt32),
-        DataType::UInt64 => Some(IdKind::UInt64),
-        _ => None,
-    }
-}
-
-/// One row of an `edge_index_path` column: link positions, each checked
-/// against the number of links.
-fn index_path_value(array: &dyn Array, row: usize, n_links: usize) -> Result<Vec<usize>, String> {
-    if array.is_null(row) {
-        return Err(format!("{INDEX_PATH_COLUMN} cannot contain null values"));
-    }
-    let values = if let Some(paths) = array.as_any().downcast_ref::<ListArray>() {
-        paths.value(row)
-    } else if let Some(paths) = array.as_any().downcast_ref::<LargeListArray>() {
-        paths.value(row)
-    } else {
-        return Err(format!(
-            "{INDEX_PATH_COLUMN} must be a list of link positions"
-        ));
-    };
-    let positions: Vec<i64> = if let Some(values) = values.as_any().downcast_ref::<Int32Array>() {
-        values
-            .iter()
-            .map(|value| value.map(i64::from).unwrap_or(-1))
-            .collect()
-    } else if let Some(values) = values.as_any().downcast_ref::<Int64Array>() {
-        values.iter().map(|value| value.unwrap_or(-1)).collect()
-    } else if let Some(values) = values.as_any().downcast_ref::<UInt32Array>() {
-        values
-            .iter()
-            .map(|value| value.map(i64::from).unwrap_or(-1))
-            .collect()
-    } else {
-        return Err(format!(
-            "{INDEX_PATH_COLUMN} values must be int32, int64 or uint32 link positions"
-        ));
-    };
-    positions
-        .into_iter()
-        .map(|position| {
-            usize::try_from(position)
-                .ok()
-                .filter(|position| *position < n_links)
-                .ok_or_else(|| {
-                    format!(
-                        "{INDEX_PATH_COLUMN} holds {position}, which is not a link \
-                         position (0 to {n_links} - 1)"
-                    )
-                })
-        })
-        .collect()
-}
-
-fn external_edge_path_value(
-    array: &dyn Array,
-    row: usize,
-    network: &PreparedNetwork,
-) -> Result<Vec<usize>, String> {
-    if array.is_null(row) {
-        return Err("edge_path cannot contain null values".to_string());
+        let positions = cast_to(list.values.as_ref(), &DataType::Int64)?
+            .as_primitive()
+            .clone();
+        Ok(Self::Positions(list, positions))
     }
 
-    let values = if let Some(paths) = array.as_any().downcast_ref::<ListArray>() {
-        paths.value(row)
-    } else if let Some(paths) = array.as_any().downcast_ref::<LargeListArray>() {
-        paths.value(row)
-    } else {
-        return Err("edge_path must be a list of edge ids".to_string());
-    };
+    fn ids(array: &dyn Array, edge_kind: &IdKind) -> Result<Self, String> {
+        let list = ListColumn::new(array, "edge_path must be a list of edge ids")?;
+        let ids = IdColumn::new(list.values.as_ref(), "edge_path").map_err(|_| {
+            "edge_path list values have unsupported id type; supported id types are string and integer"
+                .to_string()
+        })?;
+        ensure_compatible_id_kind("edge_path", edge_kind, "edge_id", &ids.kind)?;
+        Ok(Self::Ids(list, ids))
+    }
 
-    let values = IdColumn::new(values.as_ref(), "edge_path")?;
-    (0..values_len(&values))
-        .map(|index| {
-            let external_id = values.value("edge_path", index)?;
-            network
-                .edge_id_to_internal
-                .get(&external_id)
-                .copied()
-                .ok_or_else(|| "edge_path contains an unknown edge_id".to_string())
-        })
-        .collect()
-}
-
-fn values_len(values: &IdColumn<'_>) -> usize {
-    match values {
-        IdColumn::Utf8(array) => array.len(),
-        IdColumn::LargeUtf8(array) => array.len(),
-        IdColumn::Int8(array) => array.len(),
-        IdColumn::Int16(array) => array.len(),
-        IdColumn::Int32(array) => array.len(),
-        IdColumn::Int64(array) => array.len(),
-        IdColumn::UInt8(array) => array.len(),
-        IdColumn::UInt16(array) => array.len(),
-        IdColumn::UInt32(array) => array.len(),
-        IdColumn::UInt64(array) => array.len(),
+    /// Row `row`'s path, as internal link ids.
+    fn row(&self, row: usize, network: &PreparedNetwork) -> Result<Vec<usize>, String> {
+        match self {
+            Self::Positions(list, positions) => {
+                if list.is_null(row) {
+                    return Err(format!("{INDEX_PATH_COLUMN} cannot contain null values"));
+                }
+                let n_links = network.edge_ids.len();
+                list.range(row)
+                    .map(|item| {
+                        let position = if positions.is_valid(item) {
+                            positions.value(item)
+                        } else {
+                            -1
+                        };
+                        usize::try_from(position)
+                            .ok()
+                            .filter(|position| *position < n_links)
+                            .ok_or_else(|| {
+                                format!(
+                                    "{INDEX_PATH_COLUMN} holds {position}, which is not a link \
+                                     position (0 to {n_links} - 1)"
+                                )
+                            })
+                    })
+                    .collect()
+            }
+            Self::Ids(list, ids) => {
+                if list.is_null(row) {
+                    return Err("edge_path cannot contain null values".to_string());
+                }
+                list.range(row)
+                    .map(|item| {
+                        let id = ids.value("edge_path", item)?;
+                        network
+                            .edge_id_to_internal
+                            .get(&id)
+                            .copied()
+                            .ok_or_else(|| "edge_path contains an unknown edge_id".to_string())
+                    })
+                    .collect()
+            }
+        }
     }
 }
 
@@ -1145,91 +909,78 @@ fn allocation_to_batches(
     ))
 }
 
-fn disruption_to_batches(
-    output: &DisruptionOutput,
+/// A record batch from `(name, array, nullable)` columns; each field takes
+/// its type from its array.
+fn record_batch(columns: Vec<(&str, ArrayRef, bool)>) -> Result<RecordBatch, String> {
+    let fields = columns
+        .iter()
+        .map(|(name, array, nullable)| Field::new(*name, array.data_type().clone(), *nullable))
+        .collect::<Vec<_>>();
+    let arrays = columns.into_iter().map(|(_, array, _)| array).collect();
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays).map_err(|error| error.to_string())
+}
+
+/// The external ids of internal node ids, in the network's node id type.
+fn node_id_array(
     network: &PreparedNetwork,
-) -> Result<(RecordBatch, RecordBatch, RecordBatch, RecordBatch), String> {
-    Ok((
-        od_flows_batch(&output.rerouted_flows, network)?,
-        network_flows_batch(&output.network_flows, network)?,
-        demands_batch(&output.isolated_od, &output.isolated_reasons, network)?,
-        losses_batch(&output.losses, network)?,
-    ))
+    nodes: impl Iterator<Item = usize>,
+) -> Result<ArrayRef, String> {
+    id_array(
+        nodes.map(|node| external_node_id(network, node)),
+        &network.node_kind,
+    )
 }
 
 fn od_flows_batch(rows: &[OdFlow], network: &PreparedNetwork) -> Result<RecordBatch, String> {
     let (path_column, edge_path) = if network.index_paths {
         (INDEX_PATH_COLUMN, index_path_array(rows)?)
     } else {
+        // The path array picks its own type (see `edge_path_array`).
         ("edge_path", edge_path_array(rows, network)?)
     };
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("origin_id", network.node_kind.data_type(), false),
-        Field::new("destination_id", network.node_kind.data_type(), false),
-        Field::new("flow", DataType::Float64, false),
-        // The path array picks its own type (see `edge_path_array`), so the
-        // schema takes its type from the array.
-        Field::new(path_column, edge_path.data_type().clone(), false),
-        Field::new("cost", DataType::Float64, false),
-    ]));
-    RecordBatch::try_new(
-        schema,
-        vec![
-            external_id_array(
-                rows.iter().map(|row| external_node_id(network, row.origin)),
-                network.node_kind,
-            )?,
-            external_id_array(
-                rows.iter()
-                    .map(|row| external_node_id(network, row.destination)),
-                network.node_kind,
-            )?,
-            float_array(rows.iter().map(|row| row.flow)),
-            edge_path,
-            float_array(rows.iter().map(|row| row.cost)),
-        ],
-    )
-    .map_err(|error| error.to_string())
+    record_batch(vec![
+        (
+            "origin_id",
+            node_id_array(network, rows.iter().map(|row| row.origin))?,
+            false,
+        ),
+        (
+            "destination_id",
+            node_id_array(network, rows.iter().map(|row| row.destination))?,
+            false,
+        ),
+        ("flow", float_array(rows.iter().map(|row| row.flow)), false),
+        (path_column, edge_path, false),
+        ("cost", float_array(rows.iter().map(|row| row.cost)), false),
+    ])
 }
 
 fn network_flows_batch(
     rows: &[EdgeFlow],
     network: &PreparedNetwork,
 ) -> Result<RecordBatch, String> {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("edge_id", network.edge_kind.data_type(), false),
-        Field::new("edge_from", network.node_kind.data_type(), false),
-        Field::new("edge_to", network.node_kind.data_type(), false),
-        Field::new("cost", DataType::Float64, false),
-        Field::new("capacity", DataType::Float64, true),
-        Field::new("flow", DataType::Float64, false),
-    ]));
-    RecordBatch::try_new(
-        schema,
-        vec![
-            external_id_array(
-                rows.iter()
-                    .map(|row| external_edge_id(network, row.edge_id)),
-                network.edge_kind,
-            )?,
-            external_id_array(
-                rows.iter()
-                    .map(|row| external_node_id(network, row.edge_from)),
-                network.node_kind,
-            )?,
-            external_id_array(
-                rows.iter()
-                    .map(|row| external_node_id(network, row.edge_to)),
-                network.node_kind,
-            )?,
-            float_array(rows.iter().map(|row| row.cost)),
-            Arc::new(Float64Array::from(
-                rows.iter().map(|row| row.capacity).collect::<Vec<_>>(),
-            )) as ArrayRef,
-            float_array(rows.iter().map(|row| row.flow)),
-        ],
-    )
-    .map_err(|error| error.to_string())
+    let edge_ids = id_array(
+        rows.iter()
+            .map(|row| external_edge_id(network, row.edge_id)),
+        &network.edge_kind,
+    )?;
+    let capacity = Float64Array::from(rows.iter().map(|row| row.capacity).collect::<Vec<_>>());
+    record_batch(vec![
+        ("edge_id", edge_ids, false),
+        (
+            "edge_from",
+            node_id_array(network, rows.iter().map(|row| row.edge_from))?,
+            false,
+        ),
+        (
+            "edge_to",
+            node_id_array(network, rows.iter().map(|row| row.edge_to))?,
+            false,
+        ),
+        ("cost", float_array(rows.iter().map(|row| row.cost)), false),
+        ("capacity", Arc::new(capacity) as ArrayRef, true),
+        ("flow", float_array(rows.iter().map(|row| row.flow)), false),
+    ])
 }
 
 /// Unassigned or isolated demand, with a `reason` column for each row.
@@ -1238,64 +989,55 @@ fn demands_batch(
     reasons: &[crate::core::UnassignedReason],
     network: &PreparedNetwork,
 ) -> Result<RecordBatch, String> {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("origin_id", network.node_kind.data_type(), false),
-        Field::new("destination_id", network.node_kind.data_type(), false),
-        Field::new("flow", DataType::Float64, false),
-        Field::new("reason", DataType::Utf8, false),
-    ]));
     if reasons.len() != rows.len() {
         return Err("one unassigned reason per row is needed".to_string());
     }
-    RecordBatch::try_new(
-        schema,
-        vec![
-            external_id_array(
-                rows.iter().map(|row| external_node_id(network, row.origin)),
-                network.node_kind,
-            )?,
-            external_id_array(
-                rows.iter()
-                    .map(|row| external_node_id(network, row.destination)),
-                network.node_kind,
-            )?,
-            float_array(rows.iter().map(|row| row.flow)),
-            Arc::new(StringArray::from_iter_values(
-                reasons.iter().map(|reason| reason.as_str()),
-            )) as ArrayRef,
-        ],
-    )
-    .map_err(|error| error.to_string())
+    let reasons = StringArray::from_iter_values(reasons.iter().map(|reason| reason.as_str()));
+    record_batch(vec![
+        (
+            "origin_id",
+            node_id_array(network, rows.iter().map(|row| row.origin))?,
+            false,
+        ),
+        (
+            "destination_id",
+            node_id_array(network, rows.iter().map(|row| row.destination))?,
+            false,
+        ),
+        ("flow", float_array(rows.iter().map(|row| row.flow)), false),
+        ("reason", Arc::new(reasons) as ArrayRef, false),
+    ])
 }
 
 fn losses_batch(rows: &[Loss], network: &PreparedNetwork) -> Result<RecordBatch, String> {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("origin_id", network.node_kind.data_type(), false),
-        Field::new("destination_id", network.node_kind.data_type(), false),
-        Field::new("flow", DataType::Float64, false),
-        Field::new("initial_cost", DataType::Float64, false),
-        Field::new("disrupted_cost", DataType::Float64, false),
-        Field::new("rerouting_loss", DataType::Float64, false),
-    ]));
-    RecordBatch::try_new(
-        schema,
-        vec![
-            external_id_array(
-                rows.iter().map(|row| external_node_id(network, row.origin)),
-                network.node_kind,
-            )?,
-            external_id_array(
-                rows.iter()
-                    .map(|row| external_node_id(network, row.destination)),
-                network.node_kind,
-            )?,
-            float_array(rows.iter().map(|row| row.flow)),
+    record_batch(vec![
+        (
+            "origin_id",
+            node_id_array(network, rows.iter().map(|row| row.origin))?,
+            false,
+        ),
+        (
+            "destination_id",
+            node_id_array(network, rows.iter().map(|row| row.destination))?,
+            false,
+        ),
+        ("flow", float_array(rows.iter().map(|row| row.flow)), false),
+        (
+            "initial_cost",
             float_array(rows.iter().map(|row| row.initial_cost)),
+            false,
+        ),
+        (
+            "disrupted_cost",
             float_array(rows.iter().map(|row| row.disrupted_cost)),
+            false,
+        ),
+        (
+            "rerouting_loss",
             float_array(rows.iter().map(|row| row.rerouting_loss)),
-        ],
-    )
-    .map_err(|error| error.to_string())
+            false,
+        ),
+    ])
 }
 
 fn external_node_id(network: &PreparedNetwork, id: usize) -> Result<&ExternalId, String> {
@@ -1340,190 +1082,20 @@ fn edge_path_array_with_limit(
              one path table can hold; assign without paths, or in parts"
         ));
     }
-    let edge_kind = match network.edge_kind {
-        IdKind::Utf8 if string_path_bytes(rows, network) > limit => IdKind::LargeUtf8,
-        kind => kind,
+    let kind = if network.edge_kind.data_type == DataType::Utf8
+        && string_path_bytes(rows, network) > limit
+    {
+        IdKind::of(&DataType::LargeUtf8).expect("LargeUtf8 is an id type")
+    } else {
+        network.edge_kind.clone()
     };
-    match edge_kind {
-        IdKind::Utf8 => {
-            let mut builder = ListBuilder::new(StringBuilder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_string_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::LargeUtf8 => {
-            let mut builder = ListBuilder::new(LargeStringBuilder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_large_string_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int8 => {
-            let mut builder = ListBuilder::new(Int8Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_i8_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int16 => {
-            let mut builder = ListBuilder::new(Int16Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_i16_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int32 => {
-            let mut builder = ListBuilder::new(Int32Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_i32_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int64 => {
-            let mut builder = ListBuilder::new(Int64Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_i64_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt8 => {
-            let mut builder = ListBuilder::new(UInt8Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_u8_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt16 => {
-            let mut builder = ListBuilder::new(UInt16Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_u16_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt32 => {
-            let mut builder = ListBuilder::new(UInt32Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_u32_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt64 => {
-            let mut builder = ListBuilder::new(UInt64Builder::new());
-            for row in rows {
-                for edge_id in &row.edge_path {
-                    append_u64_id(builder.values(), external_edge_id(network, *edge_id)?)?;
-                }
-                builder.append(true);
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-    }
-}
-
-fn external_id_array<'a>(
-    values: impl Iterator<Item = Result<&'a ExternalId, String>>,
-    kind: IdKind,
-) -> Result<ArrayRef, String> {
-    match kind {
-        IdKind::Utf8 => {
-            let mut builder = StringBuilder::new();
-            for value in values {
-                append_string_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::LargeUtf8 => {
-            let mut builder = LargeStringBuilder::new();
-            for value in values {
-                append_large_string_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int8 => {
-            let mut builder = Int8Builder::new();
-            for value in values {
-                append_i8_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int16 => {
-            let mut builder = Int16Builder::new();
-            for value in values {
-                append_i16_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int32 => {
-            let mut builder = Int32Builder::new();
-            for value in values {
-                append_i32_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::Int64 => {
-            let mut builder = Int64Builder::new();
-            for value in values {
-                append_i64_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt8 => {
-            let mut builder = UInt8Builder::new();
-            for value in values {
-                append_u8_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt16 => {
-            let mut builder = UInt16Builder::new();
-            for value in values {
-                append_u16_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt32 => {
-            let mut builder = UInt32Builder::new();
-            for value in values {
-                append_u32_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-        IdKind::UInt64 => {
-            let mut builder = UInt64Builder::new();
-            for value in values {
-                append_u64_id(&mut builder, value?)?;
-            }
-            Ok(Arc::new(builder.finish()) as ArrayRef)
-        }
-    }
+    let ids = id_array(
+        rows.iter()
+            .flat_map(|row| &row.edge_path)
+            .map(|edge| external_edge_id(network, *edge)),
+        &kind,
+    )?;
+    list_array(rows.iter().map(|row| row.edge_path.len()), ids)
 }
 
 /// The `edge_index_path` column: one list of link positions (`int32`) per
@@ -1536,17 +1108,26 @@ fn index_path_array(rows: &[OdFlow]) -> Result<ArrayRef, String> {
              {MAX_32BIT_OFFSET} one path table can hold; assign without paths, or in parts"
         ));
     }
-    let mut builder =
-        ListBuilder::with_capacity(Int32Builder::with_capacity(total_links), rows.len());
-    for row in rows {
-        for edge in &row.edge_path {
-            let position = i32::try_from(*edge)
-                .map_err(|_| format!("link position {edge} does not fit in int32"))?;
-            builder.values().append_value(position);
-        }
-        builder.append(true);
-    }
-    Ok(Arc::new(builder.finish()) as ArrayRef)
+    let positions = rows
+        .iter()
+        .flat_map(|row| &row.edge_path)
+        .map(|edge| {
+            i32::try_from(*edge).map_err(|_| format!("link position {edge} does not fit in int32"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    list_array(
+        rows.iter().map(|row| row.edge_path.len()),
+        Arc::new(Int32Array::from(positions)) as ArrayRef,
+    )
+}
+
+/// A `List` array of `values`, split into rows of `lengths` items. The
+/// caller checks that the lengths fit 32-bit offsets.
+fn list_array(lengths: impl Iterator<Item = usize>, values: ArrayRef) -> Result<ArrayRef, String> {
+    let field = Arc::new(Field::new_list_field(values.data_type().clone(), true));
+    ListArray::try_new(field, OffsetBuffer::from_lengths(lengths), values, None)
+        .map(|list| Arc::new(list) as ArrayRef)
+        .map_err(|error| error.to_string())
 }
 
 /// Total bytes of the string edge ids in `rows`' paths.
@@ -1560,101 +1141,56 @@ fn string_path_bytes(rows: &[OdFlow], network: &PreparedNetwork) -> usize {
         .sum()
 }
 
-fn append_string_id(builder: &mut StringBuilder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::String(value) => {
-            builder.append_value(value);
-            Ok(())
+/// An array of `ids`, all of `kind`'s family, in `kind`'s Arrow type.
+///
+/// Strings are written straight into the target type; integers are written
+/// as 64-bit and cast down, which cannot overflow since every id was read
+/// from a column of that type.
+fn id_array<'a>(
+    ids: impl Iterator<Item = Result<&'a ExternalId, String>>,
+    kind: &IdKind,
+) -> Result<ArrayRef, String> {
+    let family = kind.family.name();
+    let mismatch = || format!("expected {family} id");
+    let wide: ArrayRef = match kind.family {
+        IdFamily::String if kind.data_type == DataType::LargeUtf8 => {
+            Arc::new(string_ids::<i64>(ids, mismatch)?)
         }
-        _ => Err("expected string id".to_string()),
-    }
+        IdFamily::String => Arc::new(string_ids::<i32>(ids, mismatch)?),
+        IdFamily::Signed => Arc::new(
+            ids.map(|id| match id? {
+                ExternalId::Signed(value) => Ok(*value),
+                _ => Err(mismatch()),
+            })
+            .collect::<Result<Int64Array, String>>()?,
+        ),
+        IdFamily::Unsigned => Arc::new(
+            ids.map(|id| match id? {
+                ExternalId::Unsigned(value) => Ok(*value),
+                _ => Err(mismatch()),
+            })
+            .collect::<Result<UInt64Array, String>>()?,
+        ),
+    };
+    let options = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    cast_with_options(&wide, &kind.data_type, &options).map_err(|error| error.to_string())
 }
 
-fn append_large_string_id(
-    builder: &mut LargeStringBuilder,
-    value: &ExternalId,
-) -> Result<(), String> {
-    match value {
-        ExternalId::String(value) => {
-            builder.append_value(value);
-            Ok(())
+fn string_ids<'a, O: OffsetSizeTrait>(
+    ids: impl Iterator<Item = Result<&'a ExternalId, String>>,
+    mismatch: impl Fn() -> String,
+) -> Result<GenericStringArray<O>, String> {
+    let mut builder = GenericStringBuilder::<O>::new();
+    for id in ids {
+        match id? {
+            ExternalId::String(value) => builder.append_value(value),
+            _ => return Err(mismatch()),
         }
-        _ => Err("expected string id".to_string()),
     }
-}
-
-fn append_i8_id(builder: &mut Int8Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Signed(value) => i8::try_from(*value)
-            .map(|value| builder.append_value(value))
-            .map_err(|_| "external id exceeds int8".to_string()),
-        _ => Err("expected signed integer id".to_string()),
-    }
-}
-
-fn append_i16_id(builder: &mut Int16Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Signed(value) => i16::try_from(*value)
-            .map(|value| builder.append_value(value))
-            .map_err(|_| "external id exceeds int16".to_string()),
-        _ => Err("expected signed integer id".to_string()),
-    }
-}
-
-fn append_i32_id(builder: &mut Int32Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Signed(value) => i32::try_from(*value)
-            .map(|value| builder.append_value(value))
-            .map_err(|_| "external id exceeds int32".to_string()),
-        _ => Err("expected signed integer id".to_string()),
-    }
-}
-
-fn append_i64_id(builder: &mut Int64Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Signed(value) => {
-            builder.append_value(*value);
-            Ok(())
-        }
-        _ => Err("expected signed integer id".to_string()),
-    }
-}
-
-fn append_u8_id(builder: &mut UInt8Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Unsigned(value) => u8::try_from(*value)
-            .map(|value| builder.append_value(value))
-            .map_err(|_| "external id exceeds uint8".to_string()),
-        _ => Err("expected unsigned integer id".to_string()),
-    }
-}
-
-fn append_u16_id(builder: &mut UInt16Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Unsigned(value) => u16::try_from(*value)
-            .map(|value| builder.append_value(value))
-            .map_err(|_| "external id exceeds uint16".to_string()),
-        _ => Err("expected unsigned integer id".to_string()),
-    }
-}
-
-fn append_u32_id(builder: &mut UInt32Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Unsigned(value) => u32::try_from(*value)
-            .map(|value| builder.append_value(value))
-            .map_err(|_| "external id exceeds uint32".to_string()),
-        _ => Err("expected unsigned integer id".to_string()),
-    }
-}
-
-fn append_u64_id(builder: &mut UInt64Builder, value: &ExternalId) -> Result<(), String> {
-    match value {
-        ExternalId::Unsigned(value) => {
-            builder.append_value(*value);
-            Ok(())
-        }
-        _ => Err("expected unsigned integer id".to_string()),
-    }
+    Ok(builder.finish())
 }
 
 fn float_array(values: impl Iterator<Item = f64>) -> ArrayRef {
@@ -1667,36 +1203,30 @@ pub fn skim_to_ffi<'py>(
     costs: &[Option<f64>],
     network: &PreparedNetwork,
 ) -> Result<Bound<'py, PyAny>, String> {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("origin_id", network.node_kind.data_type(), false),
-        Field::new("destination_id", network.node_kind.data_type(), false),
-        Field::new("cost", DataType::Float64, true),
-    ]));
-    let batch = RecordBatch::try_new(
-        schema,
-        vec![
-            external_id_array(
-                pairs
-                    .iter()
-                    .map(|(origin, _)| external_node_id(network, *origin)),
-                network.node_kind,
-            )?,
-            external_id_array(
-                pairs
-                    .iter()
-                    .map(|(_, destination)| external_node_id(network, *destination)),
-                network.node_kind,
-            )?,
+    let batch = record_batch(vec![
+        (
+            "origin_id",
+            node_id_array(network, pairs.iter().map(|(origin, _)| *origin))?,
+            false,
+        ),
+        (
+            "destination_id",
+            node_id_array(network, pairs.iter().map(|(_, destination)| *destination))?,
+            false,
+        ),
+        (
+            "cost",
             Arc::new(Float64Array::from(costs.to_vec())) as ArrayRef,
-        ],
-    )
-    .map_err(|error| error.to_string())?;
-    batches_to_pyarrow_stream(py, vec![batch])
+            true,
+        ),
+    ])?;
+    batch_to_pyarrow(py, batch)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow::array::{ListBuilder, StringBuilder};
 
     fn string_network_batch() -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![
