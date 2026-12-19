@@ -77,6 +77,24 @@ class PreparedNetwork:
             raise ValueError(f"costs must be one-dimensional, got {values.ndim} dims")
         self._inner.set_costs(values)
 
+    def set_flows(
+        self, flows: np.ndarray | pa.Array | pa.ChunkedArray | Sequence[float]
+    ) -> None:
+        """Replace every link's existing flow, in network link order.
+
+        Capacity-constrained allocation counts a link's existing flow as
+        capacity already taken. Like :meth:`set_costs`, this lets an
+        iterative method update the network between rounds without
+        re-parsing it. Raises :class:`ValueError` for a wrong length or a
+        value that is negative or not finite.
+        """
+        if isinstance(flows, (pa.Array, pa.ChunkedArray)):
+            flows = flows.to_numpy(zero_copy_only=False)
+        values = np.asarray(flows, dtype="float64")
+        if values.ndim != 1:
+            raise ValueError(f"flows must be one-dimensional, got {values.ndim} dims")
+        self._inner.set_flows(values)
+
     def allocate(
         self,
         od: pa.Table | pa.RecordBatch | pd.DataFrame,

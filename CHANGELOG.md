@@ -13,6 +13,15 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `"congestion"` takes `slices=[...]` to load demand in fixed fractions,
+  each loaded in rounds before the next (incremental assignment), and the
+  options and outputs of `"sequential"`: `max_rounds`, `residual_tolerance`,
+  `min_residual_flow`, `threads`, `progress`, `path_ids`, `background=`,
+  unassigned `reason`s and `rounds` (with a `slice` column).
+  `saturation_share` and `saturation_flow` make nearly full links
+  unattractive. `core.PreparedNetwork.set_flows` replaces a prepared
+  network's existing link flows.
+
 - Congested baselines for disruption. `"congestion"` and `"msa"` results
   carry `congested_cost` and `congested_time` in `link_flows`, the cost
   model at the final flows, and `"congestion"` prices its paths at those
@@ -134,6 +143,15 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- `"congestion"` runs each round in the Rust allocator (parallel, without
+  the GIL) instead of Python loops: 2.3x faster on the Northern Ireland
+  example with identical link flows. With a `cost_model` it loads until all
+  demand fits or nothing more does (bounded by `max_rounds`); without one it
+  is the Li et al. (2026) model as before (5 rounds, the 1% / one-vehicle
+  saturation penalty). Paths have one row per OD pair and path, priced at
+  the final congested costs, and skims come from them. `max_iterations`
+  stays as that model's name for `max_rounds`; `iterations` counts rounds
+  that ran.
 - `disrupt` and `sweep` default `capacity_constrained` to how the baseline
   read capacity: the baseline's own `capacity_constrained` option when it was
   assigned with one, never a hard limit for `"msa"`, and otherwise a hard

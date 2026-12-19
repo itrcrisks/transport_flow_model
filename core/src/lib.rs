@@ -47,6 +47,11 @@ impl PyPreparedNetwork {
         self.inner.set_costs(&costs).map_err(PyValueError::new_err)
     }
 
+    /// Replace every link's existing flow, in network link order.
+    fn set_flows(&mut self, flows: Vec<f64>) -> PyResult<()> {
+        self.inner.set_flows(&flows).map_err(PyValueError::new_err)
+    }
+
     /// Allocate OD demand; see `transport_flow_model.core.allocate`.
     ///
     /// The shortest-path searches run without the GIL, on `threads` threads.
