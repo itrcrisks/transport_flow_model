@@ -13,6 +13,16 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `disrupt(..., reroute="reassign")` re-runs a `"congestion"` or `"msa"`
+  baseline's own method and options for the trips that used a removed link,
+  with the other trips' flow as background, so detours congest the links
+  they take. Each `ScenarioResult` gains `spillover` (per OD pair that kept
+  its paths: the change in its cost, summed as `spillover_loss`) and
+  `summary()` a `spillover_loss` column. Pairs with no route left are
+  isolated beforehand. Removals only; `reroute="fixed"` stays the default.
+- `"msa"` takes background flow (`background=` or a `background_flow` link
+  column), which enters its congested costs.
+
 - `assign(..., "msa", include_paths=True)` returns path flows: the exact
   split of the averaged link flows over the paths its all-or-nothing passes
   used (each pass's paths summed, divided by the passes averaged), priced at

@@ -49,6 +49,7 @@ from transport_flow_model.paths import (
     path_columns,
     sum_link_attributes,
 )
+from transport_flow_model.reassign import Reassigner
 
 #: Columns of per-OD loss tables (``ScenarioResult.losses``).
 LOSS_COLUMNS = (
@@ -214,6 +215,12 @@ class ScenarioResult:
       changed (columns as ``rerouted``), with ``cost`` the baseline path cost
       plus the cost changes of the changed links on the path. Empty when
       ``reroute_changed=True`` or the scenario only removes links.
+    - ``spillover``: with ``disrupt(..., reroute="reassign")``, the OD pairs
+      whose trips were not rerouted but whose paths now cost more (or less)
+      because rerouted trips congest them: ``flow``, ``initial_cost`` and
+      ``disrupted_cost`` (flow-weighted means per trip) and
+      ``spillover_loss``, the extra cost summed over those trips. ``None``
+      with fixed-cost rerouting, where rerouted trips change no costs.
     """
 
     scenario: Scenario
@@ -222,6 +229,7 @@ class ScenarioResult:
     link_flows: pa.Table
     losses: pa.Table
     repriced: pa.Table | None = None
+    spillover: pa.Table | None = None
 
 
 @dataclass(frozen=True)
@@ -259,6 +267,12 @@ class DisruptionResults:
             rows["isolated_flow"].append(_total(result.isolated, "value"))
             rows["rerouting_loss"].append(_total(result.losses, "rerouting_loss"))
             rows["repriced_flow"].append(_total(result.repriced, "flow"))
+        if any(result.spillover is not None for result in self.results):
+            # Reassigned scenarios: the extra cost to trips that kept their
+            # paths but share links with rerouted ones.
+            rows["spillover_loss"] = [
+                _total(result.spillover, "spillover_loss") for result in self.results
+            ]
         return pa.table(rows)
 
 
@@ -272,6 +286,7 @@ def disrupt(
     skip_unaffected: bool = True,
     reroute_changed: bool = False,
     path_attributes: Sequence[str] = (),
+    reroute: str = "fixed",
     **options: Any,
 ) -> DisruptionResults:
     """Evaluate disruption scenarios against a baseline assignment.
@@ -305,6 +320,19 @@ def disrupt(
     links carry no baseline flow are skipped and listed in
     ``DisruptionResults.skipped``.
 
+    ``reroute`` chooses how affected trips are rerouted:
+
+    - ``"fixed"`` (default): on least-cost paths at the baseline's link
+      costs (its congested costs, if it has them), held fixed.
+    - ``"reassign"``: by the baseline's own method and options
+      (``"congestion"`` or ``"msa"``), with the unaffected trips' flow as
+      background, so detours congest the links they take. Each result then
+      also has ``spillover``, the cost the detours add to unaffected trips,
+      and ``summary()`` a ``spillover_loss`` column. Only removals are
+      supported; scenarios that change link costs raise
+      :class:`NotImplementedError`, as the cost model sets the costs.
+      Slower: one assignment per scenario.
+
     ``path_attributes`` names link columns to sum along the rerouted and
     repriced paths (and the baseline paths, when ``disrupt`` assigns them),
     as for :func:`~transport_flow_model.assign`.
@@ -332,6 +360,26 @@ def disrupt(
         ),
     }
     base_paths, shares = _pair_level_paths(base)
+    if reroute not in ("fixed", "reassign"):
+        raise ValueError(f'reroute must be "fixed" or "reassign", got {reroute!r}')
+    reassigner = None
+    if reroute == "reassign":
+        reassigner = Reassigner(
+            network=network,
+            links=links,
+            base_paths=base_paths,
+            method=base.provenance.method,
+            options={
+                **base.provenance.options,
+                **{k: v for k, v in options.items() if k != "capacity_constrained"},
+                **(
+                    {"capacity_constrained": options["capacity_constrained"]}
+                    if base.provenance.method == "congestion"
+                    else {}
+                ),
+            },
+            directed=bool(base.provenance.options.get("directed", True)),
+        )
     # Resolve every scenario first so that invalid scenarios fail early.
     changes = [(scenario, _resolve_changes(scenario, links)) for scenario in scenarios]
     # Parse the network and the baseline paths once: neither depends on which
@@ -348,16 +396,26 @@ def disrupt(
         if skip_unaffected and not _affects_flow(edge_ids, flows, touched):
             skipped.append(scenario)
             continue
-        result = _evaluate(
-            prepared,
-            links,
-            base_paths,
-            scenario,
-            removed,
-            new_costs,
-            reroute_changed,
-            options,
-        )
+        if reassigner is not None:
+            if new_costs:
+                raise NotImplementedError(
+                    f'Scenario {scenario.id!r} changes link costs; reroute="reassign" '
+                    "only supports removals, since the cost model sets link costs"
+                )
+            result = ScenarioResult(
+                scenario=scenario, **reassigner.evaluate(removed), repriced=None
+            )
+        else:
+            result = _evaluate(
+                prepared,
+                links,
+                base_paths,
+                scenario,
+                removed,
+                new_costs,
+                reroute_changed,
+                options,
+            )
         if path_attributes:
             result = _with_path_attributes(result, path_attributes)
         if shares is not None:
@@ -665,6 +723,10 @@ def _split_result(result: Any, shares: pa.Table, classes: Sequence[str]) -> Any:
     }
     if result.repriced is not None:
         changes["repriced"] = split_by_class(result.repriced, shares, classes, ["flow"])
+    if getattr(result, "spillover", None) is not None:
+        changes["spillover"] = split_by_class(
+            result.spillover, shares, classes, ["flow", "spillover_loss"]
+        )
     return dataclasses.replace(result, **changes)
 
 

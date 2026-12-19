@@ -290,4 +290,61 @@ Rerouting also reads ``capacity`` the way the baseline did, unless
 assigned with ``capacity_constrained=True`` (or without saying, as before),
 and never for ``"msa"``, where capacity only shapes the cost curve.
 
+Reroute by reassigning
+----------------------
+
+At fixed costs, rerouted trips do not congest the links they move onto.
+``reroute="reassign"`` instead re-runs the baseline's own method
+(``"congestion"`` or ``"msa"``, with its options) for the affected trips,
+with every other trip's flow on the network as background. Detours then
+congest the links they take, and the trips already on those links pay for
+it: each result's ``spillover`` table holds, per OD pair that kept its
+paths, the change in its cost, and ``summary()`` gains a ``spillover_loss``
+column.
+
+>>> import warnings
+>>> roads = tfm.Network(
+...     pd.DataFrame(
+...         {
+...             "edge_from": ["A", "A", "C", "C"],
+...             "edge_to": ["B", "B", "B", "A"],
+...             "edge_id": ["fast", "slow", "cut", "ca"],
+...             "cost": [1.0, 3.0, 0.5, 0.1],
+...             "capacity": [10.0, 1e9, 1e9, 1e9],
+...             "alpha": [1.0, 0.0, 0.0, 0.0],
+...             "beta": [1.0, 1.0, 1.0, 1.0],
+...         }
+...     )
+... )
+>>> trips = tfm.Demand(
+...     pd.DataFrame(
+...         {"origin_id": ["A", "C"], "destination_id": ["B", "B"], "value": [10.0, 6.0]}
+...     )
+... )
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     equilibrium = tfm.assign(
+...         roads, trips, "msa", include_paths=True, max_iterations=50
+...     )
+>>> lose_cut = [tfm.Scenario.remove_links("cut", ["cut"])]
+>>> fixed = tfm.disrupt(roads, lose_cut, base=equilibrium).summary()
+>>> round(fixed["rerouting_loss"][0].as_py(), 6)
+9.6
+>>> reassigned = tfm.disrupt(
+...     roads, lose_cut, base=equilibrium, reroute="reassign"
+... ).summary()
+>>> [round(reassigned[c][0].as_py(), 6) for c in ("rerouting_loss", "spillover_loss")]
+[13.2, 6.0]
+
+At fixed costs the 6 trips from ``C`` detour onto ``fast`` at its baseline
+cost of 2. Reassigned, they push it to 2.6, so their detour costs more, and
+the 10 trips from ``A`` already on ``fast`` pay 0.6 each more: the
+spillover. Spillover can also be negative, where trips that used the
+failed link leave other links emptier.
+
+Reassigning supports removals only: a scenario that changes link costs
+raises :class:`NotImplementedError`, as the method's cost model sets them.
+It runs one assignment per scenario, so it is much slower than rerouting at
+fixed costs, and :func:`~transport_flow_model.sweep` does not offer it.
+
 Comparing scenarios is the subject of :doc:`../explanation/criticality-and-losses`.

@@ -220,7 +220,7 @@ def assign(
         A previous result whose link flows are already on the network (for
         example trips of another kind assigned first). They take up
         capacity, and are returned separately from the flow assigned now;
-        see below. ``"sequential"`` only.
+        see below. ``"sequential"``, ``"congestion"`` and ``"msa"``.
     classes : sequence of str
         Demand columns that classify trips, such as ``"purpose"`` or
         ``"mode"``, without changing how they are routed. Each OD pair is
@@ -247,8 +247,9 @@ def assign(
     as ``background``, counts as capacity taken: capacity-constrained
     assignment only loads what fits in the rest. ``link_flows`` then holds
     ``background_flow``, ``assigned_flow`` (this assignment's) and ``flow``
-    (their sum); without background flow it holds ``flow`` only. Only
-    ``"sequential"`` takes background flow.
+    (their sum); without background flow it holds ``flow`` only. For
+    ``"msa"`` background flow enters the congested costs; capacity is not a
+    hard limit there.
     """
     try:
         backend = METHODS[method]
@@ -266,10 +267,10 @@ def assign(
     background_flow = _background_flow(network, background)
     run_network = network
     if background_flow is not None:
-        if method not in ("sequential", "congestion"):
+        if method not in ("sequential", "congestion", "msa"):
             raise NotImplementedError(
-                "background flow is only supported by the sequential and congestion "
-                f"methods, not {method!r}"
+                "background flow is only supported by the sequential, congestion "
+                f"and msa methods, not {method!r}"
             )
         table = network.to_table()
         table = table.drop_columns(
@@ -905,6 +906,7 @@ class _MSAContext:
     """
 
     __slots__ = (
+        "background",
         "cost_function",
         "directed",
         "links",
@@ -925,7 +927,14 @@ class _MSAContext:
         track_paths: bool = False,
     ):
         self.links = network.to_table()
-        self.prepared = core.prepare(self.links)
+        # The allocator adds a link "flow" column to its link totals; each
+        # pass must return its own load only, with background flow kept
+        # apart in ``self.background``.
+        self.prepared = core.prepare(
+            self.links.drop_columns(["flow"])
+            if "flow" in self.links.column_names
+            else self.links
+        )
         self.od = (
             demand.to_table()
             .select(["origin_id", "destination_id", "value"])
@@ -939,6 +948,18 @@ class _MSAContext:
         self.unassigned: pa.Table | None = None
         #: Each pass's paths, when the run is to return path flows.
         self.paths: _PassPaths | None = _PassPaths() if track_paths else None
+        #: Flow already on each link (a ``flow`` link column), which takes
+        #: part in the congested costs but is not assigned.
+        self.background = (
+            np.asarray(
+                pc.fill_null(pc.cast(self.links["flow"], pa.float64()), 0.0).to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype="float64",
+            )
+            if "flow" in self.links.column_names
+            else np.zeros(self.links.num_rows)
+        )
 
     def aon(self, costs: np.ndarray) -> np.ndarray:
         """All-or-nothing link loads at ``costs``, in network link order.
@@ -1009,7 +1030,10 @@ def _msa_iterates(
             directed=directed,
         )
     start = time.perf_counter()
-    travel_time = context.cost_function.travel_time
+
+    def travel_time(x: Any) -> np.ndarray:
+        # Costs see the background flow as well as the flow assigned.
+        return context.cost_function.travel_time(context.background + x)
 
     x = context.aon(travel_time(0))
     if max_iterations == 1:
@@ -1175,7 +1199,8 @@ def _assign_msa(
             stacklevel=3,
         )
 
-    flows = iterate.flows
+    # Link totals include any background flow; paths are the assigned part.
+    flows = context.background + iterate.flows
     assert context.unassigned is not None  # set by the first all-or-nothing pass
     link_flows = with_congested_costs(
         link_flows_table(
