@@ -43,8 +43,12 @@ from transport_flow_model.assignment import (
 from transport_flow_model.classes import class_shares, split_by_class
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
+    INDEX_PATH,
     merge_paths,
+    path_column,
     path_columns,
+    paths_to_ids,
+    paths_to_index,
     sum_link_attributes,
 )
 from transport_flow_model.reassign import Reassigner
@@ -341,7 +345,7 @@ def disrupt(
     hard_capacity = _hard_capacity(base, capacity_constrained)
     directed = _directed(base, directed)
     links = _links_with_base_flow(network, base)
-    base_paths, shares = _pair_level_paths(base)
+    base_paths, shares, by_id = _pair_level_paths(base, links)
     reassigner = None
     if reroute == "reassign":
         options = {**base.method_options, "directed": directed}
@@ -400,6 +404,8 @@ def disrupt(
         results = [_with_path_attributes(r, links, path_attributes) for r in results]
     if shares is not None:
         results = [_split_result(r, shares, base.classes) for r in results]
+    if by_id:
+        results = [_with_path_ids(r, links) for r in results]
     return DisruptionResults(
         base=base,
         results=tuple(results),
@@ -475,7 +481,7 @@ def sweep(
     if base.paths is None:
         raise ValueError("base assignment must include paths (include_paths=True)")
     links = _links_with_base_flow(network, base)
-    base_paths, shares = _pair_level_paths(base)
+    base_paths, shares, by_id = _pair_level_paths(base, links)
     run = _run_engine(
         links,
         base_paths,
@@ -522,6 +528,8 @@ def sweep(
                 )
             if shares is not None:
                 result = _split_result(result, shares, base.classes)
+            if by_id:
+                result = _with_path_ids(result, links)
             details[result.scenario.id] = result
     return SweepResult(
         summary=summary, details=details, wall_time_s=time.perf_counter() - start
@@ -730,14 +738,32 @@ def _sweep_scenario(
     }
 
 
-def _pair_level_paths(base: AssignmentResult) -> tuple[pa.Table, pa.Table | None]:
-    """The baseline paths with one row per OD pair and path, and, for a
-    baseline split into demand classes, each pair's class shares."""
+def _pair_level_paths(
+    base: AssignmentResult, links: pa.Table
+) -> tuple[pa.Table, pa.Table | None, bool]:
+    """The baseline paths as link positions, with one row per OD pair and
+    path; for a baseline split into demand classes, each pair's class
+    shares; and whether the baseline named links by id (so results are
+    converted back)."""
+    by_id = path_column(base.paths) != INDEX_PATH
+    paths = paths_to_index(base.paths, links)
     if not base.classes:
-        return base.paths, None
-    shares = class_shares(base.paths, base.classes, value="flow")
-    paths = merge_paths(base.paths, drop=base.classes)
-    return paths, shares
+        return paths, None, by_id
+    shares = class_shares(paths, base.classes, value="flow")
+    return merge_paths(paths, drop=base.classes), shares, by_id
+
+
+def _with_path_ids(result: ScenarioResult, links: pa.Table) -> ScenarioResult:
+    """``result`` with its paths naming links by id, as the baseline did."""
+    return dataclasses.replace(
+        result,
+        rerouted=paths_to_ids(result.rerouted, links),
+        repriced=(
+            paths_to_ids(result.repriced, links)
+            if result.repriced is not None
+            else None
+        ),
+    )
 
 
 def _split_result(

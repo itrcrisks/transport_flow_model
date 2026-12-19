@@ -97,7 +97,7 @@ take the same option for their rerouted and repriced paths, and
 Paths as link positions
 -----------------------
 
-On a large network the path lists are most of the output. With
+``path_ids="index"``, every method writes them as ``edge_index_path``:
 ``path_ids="index"``, ``"sequential"`` writes them as ``edge_index_path``:
 lists of link positions in network link order (``int32``), about a quarter
 the size of string link ids. One row per link is then a cheap

@@ -48,6 +48,12 @@ the versioning policy in the documentation).
   `None` for reloaded tables, instead of a dict. `AssignmentResult.gap_history`
   moved to `report.gap_history`. `MSAReport.stop` is new: why the run
   ended (`"converged"`, `"max_iterations"` or `"time_limit"`).
+- `path_ids` is an argument of `assign`, for every method (it was a
+  `"sequential"`, `"congestion"` and `"msa"` option, so it no longer
+  appears in `method_options` or `Provenance.options`). Backends write
+  link positions and `assign` converts once; a registered backend may
+  write either form. `disrupt` and `sweep` reroute on link positions
+  whatever the baseline used, and return paths in the baseline's form.
 
 ### Removed
 

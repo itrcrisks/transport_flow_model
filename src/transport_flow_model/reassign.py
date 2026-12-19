@@ -30,10 +30,8 @@ from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
-    INDEX_PATH,
     LinkPathIndex,
     pair_means,
-    path_column,
     path_link_positions,
     sum_link_attributes,
 )
@@ -158,8 +156,6 @@ class Reassigner:
         model = _WithoutLinks(self.model, self.function, removed_mask)
         options = dict(self.options)
         options["cost_model"] = model
-        if path_column(self.base_paths) == INDEX_PATH:
-            options["path_ids"] = "index"
 
         from transport_flow_model.assignment import FLOW_EPSILON, assign
 
@@ -171,6 +167,7 @@ class Reassigner:
                 ),
                 self.method,
                 include_paths=True,
+                path_ids="index",
                 **options,
             )
             rerouted = result.paths

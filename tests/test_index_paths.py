@@ -1,10 +1,14 @@
 """Paths as link positions (path_ids="index") instead of link ids."""
 
+import warnings
+
 import pandas as pd
 import pyarrow as pa
 import pytest
 
 from transport_flow_model import (
+    BPR,
+    ConvergenceWarning,
     Demand,
     Network,
     Scenario,
@@ -16,6 +20,7 @@ from transport_flow_model import (
     sum_link_attributes,
     sweep,
 )
+from transport_flow_model.assignment import METHODS
 
 
 @pytest.fixture
@@ -126,3 +131,51 @@ def test_attribute_sums_work_on_positions(network, demand):
 def test_rejects_unknown_path_ids(network, demand):
     with pytest.raises(ValueError, match="path_ids"):
         assign(network, demand, path_ids="name")
+
+
+@pytest.mark.parametrize("method", ["sequential", "congestion", "msa"])
+def test_every_method_names_links_as_asked(network, demand, method):
+    options = (
+        {"cost_model": BPR.from_network(network)} if method != "sequential" else {}
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        by_id = assign(network, demand, method, include_paths=True, **options)
+        by_index = assign(
+            network, demand, method, include_paths=True, path_ids="index", **options
+        )
+    assert "edge_path" in by_id.paths.column_names
+    assert "edge_index_path" in by_index.paths.column_names
+    assert _records(paths_to_ids(by_index.paths, network.to_table())) == _records(
+        by_id.paths
+    )
+
+
+def test_a_backend_writing_ids_is_converted(network, demand):
+    def by_ids(network, demand, *, include_paths=False):
+        paths = pa.table(
+            {
+                "origin_id": ["A"],
+                "destination_id": ["D"],
+                "flow": [10.0],
+                "edge_path": [["AB", "BD"]],
+                "cost": [2.0],
+            }
+        )
+        return {
+            "link_flows": network.to_table(),
+            "skims": paths.select(["origin_id", "destination_id", "cost"]),
+            "unassigned": paths.slice(0, 0).select(["origin_id", "destination_id"]),
+            "paths": paths,
+            "capacity": "none",
+            "directed": True,
+        }
+
+    METHODS["ids-only"] = by_ids
+    try:
+        result = assign(
+            network, demand, "ids-only", include_paths=True, path_ids="index"
+        )
+    finally:
+        del METHODS["ids-only"]
+    assert result.paths["edge_index_path"].to_pylist() == [[0, 1]]

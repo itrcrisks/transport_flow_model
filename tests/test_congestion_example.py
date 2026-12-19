@@ -7,6 +7,7 @@ import pytest
 from transport_flow_model.assignment import _assign_congestion
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
+from transport_flow_model.paths import paths_to_ids
 
 EXAMPLE_DATA = Path(__file__).resolve().parents[1] / "example" / "processed_data"
 NETWORK_EDGE_LIMIT = 100
@@ -31,8 +32,9 @@ def congestion_example_tables() -> tuple[pd.DataFrame, pd.DataFrame, int]:
     demand = Demand(od_data)
 
     result = _assign_congestion(network, demand, include_paths=True)
+    # Backends name links by position; assign() converts them to ids.
     assigned_paths = (
-        result["paths"]
+        paths_to_ids(result["paths"], network.to_table())
         .select(["origin_id", "destination_id", "flow", "edge_path", "cost"])
         .to_pandas()
     )

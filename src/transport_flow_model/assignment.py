@@ -79,6 +79,7 @@ from transport_flow_model.paths import (
     merge_paths,
     path_columns,
     paths_to_ids,
+    paths_to_index,
     sum_link_attributes,
 )
 from transport_flow_model.schemas import (
@@ -233,6 +234,10 @@ class AssignmentResult:
         )
 
 
+#: A backend takes the network, the demand and ``include_paths``, plus its
+#: own options, and returns a dict of outputs. Its paths may name links by
+#: position (``edge_index_path``, as the built-in backends do) or by id;
+#: :func:`assign` converts them to what the caller asked for.
 AssignmentBackend = Callable[..., dict]
 
 #: Registered assignment backends, keyed by method name.
@@ -255,6 +260,7 @@ def assign(
     method: str = "sequential",
     *,
     include_paths: bool = False,
+    path_ids: str = "id",
     path_attributes: Sequence[str] = (),
     background: AssignmentResult | None = None,
     classes: Sequence[str] = (),
@@ -277,6 +283,12 @@ def assign(
         Also return per-path detail (costs memory on large problems). For
         ``"msa"`` this is the exact split of its averaged flows over the
         paths its passes used.
+    path_ids : {"id", "index"}
+        How ``paths`` names links: ``"id"`` (default) as ``edge_path``,
+        lists of link ids; ``"index"`` as ``edge_index_path``, lists of link
+        positions in network link order: about a quarter the size, and cheap
+        to split into one row per link (see
+        :class:`~transport_flow_model.LinkPathIndex`).
     path_attributes : sequence of str
         Link columns (such as ``"time_min"`` or ``"length_km"``) to sum
         along each path, as extra ``paths`` columns of the same name; see
@@ -301,7 +313,7 @@ def assign(
 
         - ``"sequential"``: ``capacity_constrained``, ``directed``,
           ``max_rounds``, ``residual_tolerance``, ``min_residual_flow``,
-          ``threads``, ``progress``, ``path_ids``.
+          ``threads``, ``progress``.
         - ``"msa"``: ``max_iterations``, ``target_gap``, ``time_limit_s``,
           ``cost_model``, ``distance_cost``, ``directed``.
 
@@ -326,6 +338,8 @@ def assign(
         ) from None
     if path_attributes and not include_paths:
         raise ValueError("path_attributes needs include_paths=True")
+    if path_ids not in ("id", "index"):
+        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
     if classes:
         check_classes(demand.to_table().column_names, classes)
         shares = class_shares(demand.to_table(), classes)
@@ -358,6 +372,10 @@ def assign(
         output["unassigned"] = split_by_class(
             output["unassigned"], shares, classes, ["value"]
         )
+    if output.get("paths") is not None:
+        # Backends write link positions; ids are converted once, here.
+        convert = paths_to_ids if path_ids == "id" else paths_to_index
+        output["paths"] = convert(output["paths"], network.to_table())
     wall_time_s = time.perf_counter() - start
     return AssignmentResult(
         link_flows=output["link_flows"],
@@ -448,7 +466,6 @@ def _assign_sequential(
     min_residual_flow: float = 0.0,
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
-    path_ids: str = "id",
 ) -> dict:
     """All-or-nothing sequential loading, optionally capacity-constrained.
 
@@ -460,13 +477,7 @@ def _assign_sequential(
     ``threads`` and ``progress`` are as for
     :func:`transport_flow_model.core.allocate`. Without a ``progress``
     callback, each round is logged at INFO level.
-
-    ``path_ids="index"`` writes paths as ``edge_index_path``, lists of link
-    positions in network link order, instead of ``edge_path`` lists of link
-    ids: about a quarter the size, and cheap to split into one row per link.
     """
-    if path_ids not in ("id", "index"):
-        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
     od = demand.to_table()
     core_demand = od.select(["origin_id", "destination_id", "value"]).rename_columns(
         ["origin_id", "destination_id", "flow"]
@@ -482,7 +493,7 @@ def _assign_sequential(
         threads=threads,
         progress=progress or _log_round,
         include_paths=include_paths,
-        index_paths=path_ids == "index",
+        index_paths=True,
     )
     report = result["report"]
     paths = as_float64(result["od_flows"].select(path_columns(result["od_flows"])))
@@ -573,7 +584,6 @@ def _assign_congestion(
     min_residual_flow: float = 0.0,
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
-    path_ids: str = "id",
 ) -> dict:
     """Load demand in rounds, recomputing congested link costs between them.
 
@@ -584,7 +594,7 @@ def _assign_congestion(
     Rounds go on until all demand is loaded, nothing more fits, or
     ``max_rounds`` is reached. Each round is one loading round of the
     ``"sequential"`` allocator, so its options (``residual_tolerance``,
-    ``min_residual_flow``, ``threads``, ``progress``, ``path_ids``) and
+    ``min_residual_flow``, ``threads``, ``progress``) and
     outputs (unassigned ``reason``, ``rounds``) are the same.
 
     ``slices`` loads demand in fixed fractions instead of all at once, for
@@ -623,8 +633,6 @@ def _assign_congestion(
         or max_rounds < 1
     ):
         raise ValueError("max_rounds must be a positive integer")
-    if path_ids not in ("id", "index"):
-        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
     links = network.to_table()
     if cost_model is None:
         # The Li et al. (2026) model, as published.
@@ -770,8 +778,6 @@ def _assign_congestion(
     # Price every path at the final congested costs, as the link flows are,
     # so skims and a disruption from this baseline compare like with like.
     paths = reprice_paths(paths, link_flows)
-    if path_ids == "id":
-        paths = paths_to_ids(paths, links)
     unassigned = _merge_unassigned(unassigned_tables, od)
     return {
         "link_flows": link_flows,
@@ -1169,7 +1175,6 @@ def _assign_msa(
     cost_model: LinkCostModel | CostFunction | None = None,
     distance_cost: float = 0.0,
     directed: bool = True,
-    path_ids: str = "id",
     min_path_share: float | None = None,
 ) -> dict:
     """Method of successive averages: user equilibrium by averaged AON loads.
@@ -1246,7 +1251,6 @@ def _assign_msa(
     carrying less than that share of their pair's flow and moves it to the
     pair's other paths (then path flows match link flows only
     approximately; ``report`` records the paths dropped and flow moved).
-    ``path_ids="index"`` returns link positions, as for ``"sequential"``.
 
     Converge well before using the result as a disruption baseline. Losses
     compare a pair's new cost with its mean baseline cost; short of
@@ -1254,8 +1258,6 @@ def _assign_msa(
     mean and some losses come out negative. On SiouxFalls they are 1.6% of
     the positive losses at a gap of 2e-2 and vanish by 4e-4.
     """
-    if path_ids not in ("id", "index"):
-        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
     if min_path_share is not None and not include_paths:
         raise ValueError("min_path_share needs include_paths=True")
     context = _MSAContext(
@@ -1312,8 +1314,6 @@ def _assign_msa(
         paths = reprice_paths(context.paths.average(averaged), link_flows)
         if min_path_share:
             paths, pruned = _prune_paths(paths, min_path_share)
-        if path_ids == "id":
-            paths = paths_to_ids(paths, context.links)
     return {
         "link_flows": link_flows,
         "report": MSAReport(

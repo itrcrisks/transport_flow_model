@@ -124,7 +124,7 @@ Only a field left at its **default** is dropped that way. A field the config
 ... ).options()
 Traceback (most recent call last):
     ...
-ValueError: Assignment method 'msa' does not accept 'capacity_constrained', which this config sets; its options are cost_model, directed, distance_cost, max_iterations, min_path_share, path_ids, target_gap, time_limit_s
+ValueError: Assignment method 'msa' does not accept 'capacity_constrained', which this config sets; its options are cost_model, directed, distance_cost, max_iterations, min_path_share, target_gap, time_limit_s
 
 The same applies to a cost model a method cannot use — ``"sequential"``
 assigns at fixed costs and takes no curve:
@@ -147,7 +147,7 @@ assigns at fixed costs and takes no curve:
 ... ).options(network)
 Traceback (most recent call last):
     ...
-ValueError: Assignment method 'sequential' does not accept 'cost_model', which this config sets; its options are capacity_constrained, directed, max_rounds, min_residual_flow, path_ids, progress, residual_tolerance, threads
+ValueError: Assignment method 'sequential' does not accept 'cost_model', which this config sets; its options are capacity_constrained, directed, max_rounds, min_residual_flow, progress, residual_tolerance, threads
 
 ``method_options`` is passed through unfiltered, so an unknown key there
 raises from the method itself rather than being dropped here.
