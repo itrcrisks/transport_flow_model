@@ -112,10 +112,10 @@ A :class:`~transport_flow_model.Scenario` removes links;
 :func:`~transport_flow_model.disrupt` reroutes the flows that used them.
 Take the busiest link from step 2 and remove it.
 
-Use the *sequential* result as the baseline, not the equilibrium one:
-rerouting needs to know which paths used the failed link, and an
-equilibrium — being an average of many assignments — has no single path per
-OD pair.
+Use the *sequential* result as the baseline here: rerouting needs to know
+which paths used the failed link, so a baseline must carry paths. An
+equilibrium can too, if assigned with ``include_paths=True`` (see
+:doc:`../explanation/equilibrium`), but it should be well converged first.
 
 >>> from transport_flow_model import Scenario, disrupt
 >>> busiest = int(flows.nlargest(1, "flow").iloc[0]["edge_id"])

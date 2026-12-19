@@ -13,6 +13,15 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `assign(..., "msa", include_paths=True)` returns path flows: the exact
+  split of the averaged link flows over the paths its all-or-nothing passes
+  used (each pass's paths summed, divided by the passes averaged), priced at
+  the final congested costs. An `"msa"` result is therefore a `disrupt` and
+  `sweep` baseline (issue m0-13). `path_ids="index"` and `min_path_share`
+  (drop paths below that share of their pair's flow, moving it to the pair's
+  other paths, reported in `report`) apply. Passes run without writing
+  paths when `include_paths` is off.
+
 - `"congestion"` takes `slices=[...]` to load demand in fixed fractions,
   each loaded in rounds before the next (incremental assignment), and the
   options and outputs of `"sequential"`: `max_rounds`, `residual_tolerance`,

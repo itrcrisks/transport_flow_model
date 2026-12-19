@@ -293,10 +293,13 @@ def test_paths_are_never_returned(converged):
     assert converged.paths is None
 
 
-def test_include_paths_raises(siouxfalls):
+def test_include_paths_returns_the_path_split(siouxfalls):
+    """Paths are the exact split of the averaged flows (m0-13); see
+    tests/test_msa_paths.py for the detail."""
     network, demand = siouxfalls
-    with pytest.raises(NotImplementedError, match="m0-13"):
-        assign(network, demand, "msa", include_paths=True, max_iterations=2)
+    result = assign(network, demand, "msa", include_paths=True, max_iterations=2)
+    assert result.paths is not None
+    assert result.paths.num_rows > 0
 
 
 # --- 6. options -------------------------------------------------------------

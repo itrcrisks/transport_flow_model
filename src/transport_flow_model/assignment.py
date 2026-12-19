@@ -30,9 +30,11 @@ Implemented methods
     Method of successive averages: a user-equilibrium method that averages
     repeated all-or-nothing loads at congested costs with step ``1/k``.
     Options: ``max_iterations``, ``target_gap``, ``time_limit_s``,
-    ``cost_function``, ``distance_cost``, ``directed``. It reports a gap
-    trajectory, gets each gap free from the next all-or-nothing pass, and
-    never returns per-OD paths. Stopping short of ``target_gap`` warns with
+    ``cost_function``, ``distance_cost``, ``directed``, ``path_ids``,
+    ``min_path_share``. It reports a gap trajectory, gets each gap free from
+    the next all-or-nothing pass, and with ``include_paths`` returns the
+    exact path split of its averaged flows, so it can be a disruption
+    baseline. Stopping short of ``target_gap`` warns with
     :class:`~transport_flow_model.ConvergenceWarning` rather than failing.
 
 ``"fw"``, ``"bfw"``, ``"staq"``
@@ -206,8 +208,9 @@ def assign(
         Assignment method name; see :data:`METHODS` for what is available.
         ``"sequential"`` and ``"msa"`` are implemented.
     include_paths : bool
-        Also return per-path detail (costs memory on large problems). An
-        equilibrium method has no single path per OD pair and rejects it.
+        Also return per-path detail (costs memory on large problems). For
+        ``"msa"`` this is the exact split of its averaged flows over the
+        paths its passes used.
     path_attributes : sequence of str
         Link columns (such as ``"time_min"`` or ``"length_km"``) to sum
         along each path, as extra ``paths`` columns of the same name; see
@@ -738,7 +741,9 @@ def _merge_round_paths(
                 "cost": pa.array([], type=pa.float64()),
             }
         )
-    paths = pa.concat_tables([table.select(columns) for table in tables])
+    paths = pa.concat_tables(
+        [table.select(columns) for table in tables], promote_options="permissive"
+    )
     if len(tables) == 1:
         return as_float64(paths)
     return as_float64(collapse_classes(paths, [], INDEX_PATH))
@@ -815,6 +820,81 @@ class _MSAIterate(NamedTuple):
     stop: str | None = None
 
 
+class _PassPaths:
+    """The paths of every all-or-nothing pass of an MSA run, summed.
+
+    With step ``1/k``, the MSA flows after ``m`` passes are the plain average
+    of those passes' all-or-nothing loads, so each OD pair's path flows are
+    the sum of its flows on each path over the passes, divided by ``m``:
+    an exact path split of the link flows. The last pass is kept apart, as a
+    run that stops after measuring its gap does not average it in.
+    """
+
+    #: Passes to buffer before summing them into one table.
+    MERGE_EVERY = 8
+
+    def __init__(self) -> None:
+        self._summed: list[pa.Table] = []
+        self._last: pa.Table | None = None
+        self.passes = 0
+
+    def add(self, paths: pa.Table) -> None:
+        """Record the next pass's paths."""
+        if self._last is not None:
+            self._summed.append(self._last)
+            if len(self._summed) > self.MERGE_EVERY:
+                self._summed = [_sum_paths(self._summed)]
+        self._last = paths.select(
+            ["origin_id", "destination_id", "flow", INDEX_PATH, "cost"]
+        )
+        self.passes += 1
+
+    def average(self, passes: int) -> pa.Table:
+        """Path flows averaged over the first ``passes`` passes: all passes,
+        or all but the last."""
+        if passes == self.passes:
+            tables = [*self._summed, self._last]
+        elif passes == self.passes - 1:
+            tables = list(self._summed)
+        else:
+            raise ValueError(f"cannot average {passes} of {self.passes} passes")
+        summed = _sum_paths([table for table in tables if table is not None])
+        return summed.set_column(
+            summed.column_names.index("flow"),
+            "flow",
+            pc.divide(pc.cast(summed["flow"], pa.float64()), float(passes)),
+        )
+
+
+def _sum_paths(tables: list[pa.Table]) -> pa.Table:
+    """One row per OD pair and path, flows summed, in order of first appearance."""
+    paths = pa.concat_tables(tables, promote_options="permissive")
+    return collapse_classes(paths, [], INDEX_PATH)
+
+
+def _prune_paths(paths: pa.Table, min_share: float) -> tuple[pa.Table, dict[str, Any]]:
+    """Drop paths carrying less than ``min_share`` of their OD pair's flow,
+    moving that flow to the pair's other paths in proportion to theirs."""
+    if not 0 <= min_share < 1:
+        raise ValueError(
+            f"min_path_share must be at least 0 and below 1, got {min_share}"
+        )
+    frame = paths.select(["origin_id", "destination_id", "flow"]).to_pandas()
+    keys = [frame["origin_id"], frame["destination_id"]]
+    total = frame["flow"].groupby(keys, sort=False).transform("sum")
+    keep = (frame["flow"] >= min_share * total).to_numpy()
+    kept_total = (
+        frame["flow"].where(keep, 0.0).groupby(keys, sort=False).transform("sum")
+    )
+    scale = np.where(kept_total > 0, total / kept_total.where(kept_total > 0, 1.0), 1.0)
+    moved = float(frame["flow"][~keep].sum())
+    flows = frame["flow"].to_numpy() * scale
+    pruned = paths.set_column(
+        paths.column_names.index("flow"), "flow", pa.array(flows, pa.float64())
+    ).filter(pa.array(keep))
+    return pruned, {"paths_dropped": int((~keep).sum()), "path_flow_moved": moved}
+
+
 class _MSAContext:
     """Inputs of an MSA run, parsed once and reused by every iteration.
 
@@ -824,7 +904,15 @@ class _MSAContext:
     a given set of link costs.
     """
 
-    __slots__ = ("cost_function", "directed", "links", "od", "prepared", "unassigned")
+    __slots__ = (
+        "cost_function",
+        "directed",
+        "links",
+        "od",
+        "paths",
+        "prepared",
+        "unassigned",
+    )
 
     def __init__(
         self,
@@ -834,6 +922,7 @@ class _MSAContext:
         cost_function: CostFunction | None = None,
         distance_cost: float = 0.0,
         directed: bool = True,
+        track_paths: bool = False,
     ):
         self.links = network.to_table()
         self.prepared = core.prepare(self.links)
@@ -848,6 +937,8 @@ class _MSAContext:
         self.directed = directed
         #: Demand that no path can carry; set by the first :meth:`aon` call.
         self.unassigned: pa.Table | None = None
+        #: Each pass's paths, when the run is to return path flows.
+        self.paths: _PassPaths | None = _PassPaths() if track_paths else None
 
     def aon(self, costs: np.ndarray) -> np.ndarray:
         """All-or-nothing link loads at ``costs``, in network link order.
@@ -857,8 +948,14 @@ class _MSAContext:
         """
         self.prepared.set_costs(costs)
         result = self.prepared.allocate(
-            self.od, capacity_constrained=False, directed=self.directed
+            self.od,
+            capacity_constrained=False,
+            directed=self.directed,
+            include_paths=self.paths is not None,
+            index_paths=True,
         )
+        if self.paths is not None:
+            self.paths.add(result["od_flows"])
         if self.unassigned is None:
             self.unassigned = as_float64(
                 result["unassigned_od"].select(
@@ -961,6 +1058,8 @@ def _assign_msa(
     cost_function: CostFunction | None = None,
     distance_cost: float = 0.0,
     directed: bool = True,
+    path_ids: str = "id",
+    min_path_share: float | None = None,
 ) -> dict:
     """Method of successive averages: user equilibrium by averaged AON loads.
 
@@ -1024,23 +1123,36 @@ def _assign_msa(
     :func:`~transport_flow_model.relative_gap` would instead raise on such a
     network, since a pair with no path has no shortest-path cost.
 
-    ``paths`` is always ``None``. An equilibrium is an average of many
-    all-or-nothing solutions and has no single path per OD pair, so
-    ``include_paths=True`` raises :class:`NotImplementedError` rather than
-    returning the last pass's paths, which would be a different (and much
-    worse) solution than the flows beside them.
+    **Paths.** With ``include_paths=True``, ``paths`` splits each OD pair's
+    demand over the paths the passes used: the flows are the average of the
+    passes' all-or-nothing loads, so a path's flow is the pair's demand
+    times the share of averaged passes that used it. The split is exact
+    (path flows add up to the link flows) and is what makes an ``"msa"``
+    result usable as a :func:`~transport_flow_model.disrupt` baseline. Paths
+    are priced at the final congested costs. Recording them costs memory in
+    proportion to the distinct paths used; ``min_path_share`` drops paths
+    carrying less than that share of their pair's flow and moves it to the
+    pair's other paths (then path flows match link flows only
+    approximately; ``report`` records the paths dropped and flow moved).
+    ``path_ids="index"`` returns link positions, as for ``"sequential"``.
+
+    Converge well before using the result as a disruption baseline. Losses
+    compare a pair's new cost with its mean baseline cost; short of
+    equilibrium a pair's paths differ in cost, so a detour can undercut that
+    mean and some losses come out negative. On SiouxFalls they are 1.6% of
+    the positive losses at a gap of 2e-2 and vanish by 4e-4.
     """
-    if include_paths:
-        raise NotImplementedError(
-            "msa does not produce per-OD paths; an equilibrium has no single "
-            "path per OD pair (issues/m0-13)"
-        )
+    if path_ids not in ("id", "index"):
+        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
+    if min_path_share is not None and not include_paths:
+        raise ValueError("min_path_share needs include_paths=True")
     context = _MSAContext(
         network,
         demand,
         cost_function=cost_function,
         distance_cost=distance_cost,
         directed=directed,
+        track_paths=include_paths,
     )
     gap_history: list[float] = []
     iterate = None
@@ -1065,23 +1177,36 @@ def _assign_msa(
 
     flows = iterate.flows
     assert context.unassigned is not None  # set by the first all-or-nothing pass
-    return {
-        "link_flows": with_congested_costs(
-            link_flows_table(
-                context.links,
-                pa.table(
-                    {
-                        "edge_id": context.links["edge_id"],
-                        "flow": pa.array(flows, type=pa.float64()),
-                    }
-                ),
+    link_flows = with_congested_costs(
+        link_flows_table(
+            context.links,
+            pa.table(
+                {
+                    "edge_id": context.links["edge_id"],
+                    "flow": pa.array(flows, type=pa.float64()),
+                }
             ),
-            as_cost_model(context.cost_function),
-            flows,
         ),
+        as_cost_model(context.cost_function),
+        flows,
+    )
+    paths = None
+    report: dict[str, Any] = {}
+    if context.paths is not None:
+        # The flows handed back average every pass but a last one that only
+        # measured the gap (a run of one pass has no such pass).
+        averaged = 1 if iterate.k == 1 else iterate.k - 1
+        paths = reprice_paths(context.paths.average(averaged), link_flows)
+        if min_path_share:
+            paths, report = _prune_paths(paths, min_path_share)
+        if path_ids == "id":
+            paths = paths_to_ids(paths, context.links)
+    return {
+        "link_flows": link_flows,
+        "report": report,
         "skims": context.skims(context.cost_function.travel_time(flows)),
         "unassigned": context.unassigned,
-        "paths": None,
+        "paths": paths,
         "gap_history": tuple(gap_history),
         "iterations": iterate.k,
         "relative_gap": iterate.gap,
