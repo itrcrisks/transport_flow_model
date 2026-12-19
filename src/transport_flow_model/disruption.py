@@ -40,25 +40,16 @@ from transport_flow_model.assignment import (
     assign,
     link_flows_table,
 )
-from transport_flow_model.classes import class_shares, collapse_classes, split_by_class
+from transport_flow_model.classes import class_shares, split_by_class
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
-    path_column,
+    merge_paths,
     path_columns,
     sum_link_attributes,
 )
 from transport_flow_model.reassign import Reassigner
-
-#: Columns of per-OD loss tables (``ScenarioResult.losses``).
-LOSS_COLUMNS = (
-    "origin_id",
-    "destination_id",
-    "flow",
-    "initial_cost",
-    "disrupted_cost",
-    "rerouting_loss",
-)
+from transport_flow_model.schemas import LOSS_COLUMNS
 
 
 @dataclass(frozen=True)
@@ -792,7 +783,7 @@ def _pair_level_paths(base: AssignmentResult) -> tuple[pa.Table, pa.Table | None
     if not base.classes:
         return base.paths, None
     shares = class_shares(base.paths, base.classes, value="flow")
-    paths = collapse_classes(base.paths, base.classes, path_column(base.paths))
+    paths = merge_paths(base.paths, drop=base.classes)
     return paths, shares
 
 

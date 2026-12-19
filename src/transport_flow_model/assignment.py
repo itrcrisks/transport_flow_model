@@ -60,30 +60,37 @@ from transport_flow_model import core
 from transport_flow_model.classes import (
     check_classes,
     class_shares,
-    collapse_classes,
     pair_totals,
     split_by_class,
 )
 from transport_flow_model.convergence import ConvergenceWarning
-from transport_flow_model.cost_models import Li2026GB, LinkCostModel, as_cost_model
+from transport_flow_model.cost_models import (
+    PROHIBITIVE_COST,
+    Li2026GB,
+    LinkCostModel,
+    as_cost_model,
+)
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
     INDEX_PATH,
+    merge_paths,
     path_columns,
     paths_to_ids,
     sum_link_attributes,
+)
+from transport_flow_model.schemas import (
+    SKIM_COLUMNS,
+    UNASSIGNED_COLUMNS,
+    empty,
 )
 
 logger = logging.getLogger(__name__)
 
 #: Columns of the per-path table (``AssignmentResult.paths``).
-PATH_COLUMNS = ("origin_id", "destination_id", "flow", "edge_path", "cost")
-#: Below this, remaining demand and capacity count as zero in ``"congestion"``.
-LEGACY_CAPACITY_EPSILON = 1.0e-9
-#: Cost given to nearly full links in ``"congestion"`` so routes avoid them.
-LEGACY_SATURATED_EDGE_PENALTY = 1.0e18
+#: Below this, a round's loaded flow counts as zero in ``"congestion"``.
+FLOW_EPSILON = 1.0e-9
 
 
 @dataclass(frozen=True)
@@ -159,8 +166,10 @@ class AssignmentResult:
             skims = _skims_from_paths(paths)
         return cls(
             link_flows=link_flows,
-            skims=skims if skims is not None else _empty_skims(),
-            unassigned=(unassigned if unassigned is not None else _empty_unassigned()),
+            skims=skims if skims is not None else empty(SKIM_COLUMNS),
+            unassigned=(
+                unassigned if unassigned is not None else empty(UNASSIGNED_COLUMNS)
+            ),
             provenance=provenance or _provenance("loaded", {}, 0, None, None, None),
             paths=paths,
             classes=tuple(classes),
@@ -506,7 +515,7 @@ def _assign_congestion(
     ``saturation_share`` and ``saturation_flow`` make links nearly full
     unattractive: a link whose remaining capacity is below that share of
     its capacity, or below that flow, costs
-    :data:`LEGACY_SATURATED_EDGE_PENALTY` in the next round.
+    :data:`~transport_flow_model.cost_models.PROHIBITIVE_COST` in the next round.
 
     ``cost_model`` is a :class:`~transport_flow_model.LinkCostModel` or a
     :class:`~transport_flow_model.CostFunction`. Without one, the method is
@@ -538,9 +547,12 @@ def _assign_congestion(
     if cost_model is None:
         # The Li et al. (2026) model, as published.
         model = as_cost_model(Li2026GB.from_table(links, vehicle_type=vehicle_type))
-        max_rounds = 5 if max_rounds is None else max_rounds
-        saturation_share = 0.01 if saturation_share is None else saturation_share
-        saturation_flow = 1.0 if saturation_flow is None else saturation_flow
+        defaults = Li2026GB.METHOD_DEFAULTS
+        max_rounds = defaults["max_rounds"] if max_rounds is None else max_rounds
+        if saturation_share is None:
+            saturation_share = defaults["saturation_share"]
+        if saturation_flow is None:
+            saturation_flow = defaults["saturation_flow"]
     else:
         model = as_cost_model(cost_model)
     shares = _slice_shares(slices)
@@ -589,7 +601,7 @@ def _assign_congestion(
                 break
             costs = np.array(model.cost(flows), dtype="float64")
             costs[_nearly_full(flows, capacity, saturation_share, saturation_flow)] = (
-                LEGACY_SATURATED_EDGE_PENALTY
+                PROHIBITIVE_COST
             )
             prepared.set_costs(costs)
             prepared.set_flows(flows)
@@ -654,7 +666,7 @@ def _assign_congestion(
                 )
                 slice_pending = slice_pending.slice(0, 0)
                 break
-            if loaded <= LEGACY_CAPACITY_EPSILON and slice_pending.num_rows:
+            if loaded <= FLOW_EPSILON and slice_pending.num_rows:
                 # Nothing more fits: what is left is blocked by capacity.
                 unassigned_tables.append(
                     slice_pending.append_column(
@@ -733,35 +745,24 @@ def _merge_round_paths(
     first appearance, with flows summed."""
     columns = ["origin_id", "destination_id", "flow", INDEX_PATH, "cost"]
     if not tables:
-        return pa.table(
-            {
-                "origin_id": pa.array([], type=od["origin_id"].type),
-                "destination_id": pa.array([], type=od["destination_id"].type),
-                "flow": pa.array([], type=pa.float64()),
-                INDEX_PATH: pa.array([], type=pa.list_(pa.int32())),
-                "cost": pa.array([], type=pa.float64()),
-            }
+        return empty(
+            ("origin_id", "destination_id", "flow", INDEX_PATH, "cost"),
+            od["origin_id"].type,
+            **{INDEX_PATH: pa.list_(pa.int32())},
         )
     paths = pa.concat_tables(
         [table.select(columns) for table in tables], promote_options="permissive"
     )
     if len(tables) == 1:
         return as_float64(paths)
-    return as_float64(collapse_classes(paths, [], INDEX_PATH))
+    return as_float64(merge_paths(paths))
 
 
 def _merge_unassigned(tables: list[pa.Table], od: pa.Table) -> pa.Table:
     """Unassigned rows from every round, summed per OD pair and reason."""
     tables = [table for table in tables if table.num_rows]
     if not tables:
-        return pa.table(
-            {
-                "origin_id": pa.array([], type=od["origin_id"].type),
-                "destination_id": pa.array([], type=od["destination_id"].type),
-                "value": pa.array([], type=pa.float64()),
-                "reason": pa.array([], type=pa.string()),
-            }
-        )
+        return empty(UNASSIGNED_COLUMNS, od["origin_id"].type)
     rows = pa.concat_tables(
         [
             table.select(["origin_id", "destination_id", "flow", "reason"]).cast(
@@ -870,7 +871,7 @@ class _PassPaths:
 def _sum_paths(tables: list[pa.Table]) -> pa.Table:
     """One row per OD pair and path, flows summed, in order of first appearance."""
     paths = pa.concat_tables(tables, promote_options="permissive")
-    return collapse_classes(paths, [], INDEX_PATH)
+    return merge_paths(paths)
 
 
 def _prune_paths(paths: pa.Table, min_share: float) -> tuple[pa.Table, dict[str, Any]]:
@@ -1362,7 +1363,7 @@ def reprice_paths(paths: pa.Table, link_flows: pa.Table) -> pa.Table:
 def _skims_from_paths(paths: pa.Table) -> pa.Table:
     """Flow-weighted mean path cost per OD pair."""
     if paths.num_rows == 0:
-        return _empty_skims(paths)
+        return empty(SKIM_COLUMNS, paths["origin_id"].type)
     weighted = paths.append_column(
         "_flow_cost",
         pc.multiply(
@@ -1381,28 +1382,6 @@ def _skims_from_paths(paths: pa.Table) -> pa.Table:
             "origin_id": grouped["origin_id"],
             "destination_id": grouped["destination_id"],
             "cost": cost,
-        }
-    )
-
-
-def _empty_skims(like: pa.Table | None = None) -> pa.Table:
-    id_type = like["origin_id"].type if like is not None else pa.int64()
-    return pa.table(
-        {
-            "origin_id": pa.array([], type=id_type),
-            "destination_id": pa.array([], type=id_type),
-            "cost": pa.array([], type=pa.float64()),
-        }
-    )
-
-
-def _empty_unassigned() -> pa.Table:
-    return pa.table(
-        {
-            "origin_id": pa.array([], type=pa.int64()),
-            "destination_id": pa.array([], type=pa.int64()),
-            "value": pa.array([], type=pa.float64()),
-            "reason": pa.array([], type=pa.string()),
         }
     )
 

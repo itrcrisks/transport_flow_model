@@ -98,35 +98,3 @@ def split_by_class(
         )
         out = out.append_column(name, values)
     return out
-
-
-def path_key(paths: pa.Table, column: str) -> pa.Array:
-    """A string per path identifying its links, for grouping."""
-    lists = paths[column].combine_chunks()
-    as_text = pa.ListArray.from_arrays(
-        lists.offsets, pc.cast(lists.flatten(), pa.string())
-    )
-    return pc.binary_join(as_text, "\x1f")
-
-
-def collapse_classes(
-    paths: pa.Table, classes: Sequence[str], path_column: str
-) -> pa.Table:
-    """Path rows split by class merged back into one row per OD pair and
-    path, with the class columns dropped and flows summed."""
-    keyed = pa.table(
-        {
-            "origin_id": paths["origin_id"],
-            "destination_id": paths["destination_id"],
-            "_key": path_key(paths, path_column),
-            "flow": pc.cast(paths["flow"], pa.float64()),
-            "_row": pa.array(np.arange(paths.num_rows)),
-        }
-    )
-    grouped = (
-        keyed.group_by(["origin_id", "destination_id", "_key"], use_threads=False)
-        .aggregate([("flow", "sum"), ("_row", "min")])
-        .sort_by("_row_min")
-    )
-    out = paths.drop_columns(list(classes)).take(grouped["_row_min"])
-    return out.set_column(out.column_names.index("flow"), "flow", grouped["flow_sum"])

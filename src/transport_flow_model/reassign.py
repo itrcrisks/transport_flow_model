@@ -20,33 +20,27 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from transport_flow_model import core
-from transport_flow_model.cost_models import Li2026GB, LinkCostModel, as_cost_model
+from transport_flow_model.cost_models import (
+    PROHIBITIVE_COST,
+    Li2026GB,
+    LinkCostModel,
+    as_cost_model,
+)
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
 from transport_flow_model.paths import (
     INDEX_PATH,
     LinkPathIndex,
+    pair_means,
     path_column,
+    path_link_positions,
     sum_link_attributes,
 )
-
-#: Cost of a removed link while reassigning: no route takes it while another
-#: exists, and pairs with no other route are isolated beforehand.
-REMOVED_LINK_COST = 1.0e18
+from transport_flow_model.schemas import SPILLOVER_COLUMNS, empty
 
 #: Methods ``reroute="reassign"`` can re-run.
 REASSIGN_METHODS = ("congestion", "msa")
-
-#: Columns of the per-pair spillover table.
-SPILLOVER_COLUMNS = (
-    "origin_id",
-    "destination_id",
-    "flow",
-    "initial_cost",
-    "disrupted_cost",
-    "spillover_loss",
-)
 
 
 @dataclass(frozen=True)
@@ -58,7 +52,7 @@ class _WithoutLinks:
     removed: np.ndarray
 
     def cost(self, x: Any) -> np.ndarray:
-        return np.where(self.removed, REMOVED_LINK_COST, self.model.cost(x))
+        return np.where(self.removed, PROHIBITIVE_COST, self.model.cost(x))
 
     def time(self, x: Any) -> np.ndarray:
         return self.model.time(x)
@@ -70,7 +64,7 @@ class _WithoutLinks:
         if self.function is None:
             raise NotImplementedError("this cost model has no integral")
         x = np.asarray(x, dtype="float64")
-        return np.where(self.removed, REMOVED_LINK_COST * x, self.function.integral(x))
+        return np.where(self.removed, PROHIBITIVE_COST * x, self.function.integral(x))
 
     def derivative(self, x: Any) -> np.ndarray:
         if self.function is None:
@@ -107,21 +101,7 @@ class Reassigner:
         self.model, self.function, self.options = _method_cost_model(
             self.network, self.method, self.options
         )
-        self.positions = self._path_positions(self.base_paths)
-
-    def _path_positions(self, paths: pa.Table) -> tuple[np.ndarray, np.ndarray]:
-        """Link position and path row of every link of every path."""
-        column = path_column(paths)
-        lists = paths[column].combine_chunks()
-        flat = pc.list_flatten(lists)
-        if column == INDEX_PATH:
-            positions = np.asarray(flat, dtype=np.int64)
-        else:
-            positions = np.asarray(
-                pc.index_in(flat, value_set=self.edge_ids), dtype=np.int64
-            )
-        rows = np.asarray(pc.list_parent_indices(lists), dtype=np.int64)
-        return positions, rows
+        self.positions = path_link_positions(self.base_paths, self.links)
 
     def evaluate(self, removed: Sequence[Any]) -> dict[str, Any]:
         """Reassign the trips that used ``removed`` links; return the
@@ -155,7 +135,7 @@ class Reassigner:
         )
         background = np.maximum(self.base_flow - affected_link_flow, 0.0)
 
-        demand = _pair_flows(affected)
+        demand = pair_means(affected).select(["origin_id", "destination_id", "flow"])
         reachable, unreachable = self._split_reachable(demand, removed_mask)
         isolated = [
             unreachable.append_column(
@@ -268,60 +248,22 @@ def _method_cost_model(
             network, vehicle_type=options.pop("vehicle_type", "car")
         )
         rounds = options.pop("max_rounds", None) or options.pop("max_iterations", None)
-        options["max_rounds"] = rounds or 5
-        options.setdefault("saturation_share", 0.01)
-        options.setdefault("saturation_flow", 1.0)
+        defaults = Li2026GB.METHOD_DEFAULTS
+        options["max_rounds"] = rounds or defaults["max_rounds"]
+        options.setdefault("saturation_share", defaults["saturation_share"])
+        options.setdefault("saturation_flow", defaults["saturation_flow"])
     function = model if isinstance(model, CostFunction) else None
     return as_cost_model(model), function, options
-
-
-def _pair_flows(paths: pa.Table) -> pa.Table:
-    """Flow per OD pair."""
-    grouped = paths.group_by(
-        ["origin_id", "destination_id"], use_threads=False
-    ).aggregate([("flow", "sum")])
-    return pa.table(
-        {
-            "origin_id": grouped["origin_id"],
-            "destination_id": grouped["destination_id"],
-            "flow": pc.cast(grouped["flow_sum"], pa.float64()),
-        }
-    )
-
-
-def _mean_by_pair(paths: pa.Table, value: pa.Array | pa.ChunkedArray) -> pa.Table:
-    """Flow and flow-weighted mean of ``value`` per OD pair."""
-    flow = pc.cast(paths["flow"], pa.float64())
-    grouped = (
-        pa.table(
-            {
-                "origin_id": paths["origin_id"],
-                "destination_id": paths["destination_id"],
-                "flow": flow,
-                "weighted": pc.multiply(flow, pc.cast(value, pa.float64())),
-            }
-        )
-        .group_by(["origin_id", "destination_id"], use_threads=False)
-        .aggregate([("flow", "sum"), ("weighted", "sum")])
-    )
-    return pa.table(
-        {
-            "origin_id": grouped["origin_id"],
-            "destination_id": grouped["destination_id"],
-            "flow": grouped["flow_sum"],
-            "mean": pc.divide(grouped["weighted_sum"], grouped["flow_sum"]),
-        }
-    )
 
 
 def _losses(rerouted: pa.Table, base_paths: pa.Table) -> pa.Table:
     """Per rerouted pair: its flow, mean baseline cost over all its baseline
     paths, mean cost of its new paths, and flow times the difference."""
-    new = _mean_by_pair(rerouted, rerouted["cost"]).rename_columns(
+    new = pair_means(rerouted, rerouted["cost"]).rename_columns(
         ["origin_id", "destination_id", "flow", "disrupted_cost"]
     )
     base = (
-        _mean_by_pair(base_paths, base_paths["cost"])
+        pair_means(base_paths, base_paths["cost"])
         .select(["origin_id", "destination_id", "mean"])
         .rename_columns(["origin_id", "destination_id", "initial_cost"])
     )
@@ -347,14 +289,14 @@ def _spillover(unaffected: pa.Table, link_flows: pa.Table) -> pa.Table:
     """Per unaffected pair whose cost changed: its flow, mean baseline and
     scenario cost of its (unchanged) paths, and its extra cost in total."""
     if unaffected.num_rows == 0:
-        return _empty_spillover(unaffected)
+        return empty(SPILLOVER_COLUMNS, unaffected.schema.field("origin_id").type)
     priced = sum_link_attributes(
         unaffected.drop_columns(["cost"]).append_column("_old", unaffected["cost"]),
         link_flows.select(["edge_id", "congested_cost"]),
         ["congested_cost"],
     )
-    old = _mean_by_pair(priced, priced["_old"])
-    new = _mean_by_pair(priced, priced["congested_cost"])
+    old = pair_means(priced, priced["_old"])
+    new = pair_means(priced, priced["congested_cost"])
     joined = old.join(
         new.select(["origin_id", "destination_id", "mean"]).rename_columns(
             ["origin_id", "destination_id", "new"]
@@ -376,16 +318,6 @@ def _spillover(unaffected: pa.Table, link_flows: pa.Table) -> pa.Table:
             "spillover_loss": pc.multiply(
                 joined["flow"], pc.subtract(joined["new"], joined["mean"])
             ),
-        }
-    )
-
-
-def _empty_spillover(like: pa.Table) -> pa.Table:
-    return pa.table(
-        {
-            "origin_id": pa.array([], like.schema.field("origin_id").type),
-            "destination_id": pa.array([], like.schema.field("destination_id").type),
-            **{name: pa.array([], pa.float64()) for name in SPILLOVER_COLUMNS[2:]},
         }
     )
 

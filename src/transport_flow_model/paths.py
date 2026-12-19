@@ -41,6 +41,90 @@ def path_columns(paths: pa.Table) -> list[str]:
     return ["origin_id", "destination_id", "flow", path_column(paths), "cost"]
 
 
+def path_link_positions(
+    paths: pa.Table, links: pa.Table
+) -> tuple[np.ndarray, np.ndarray]:
+    """Every link of every path: its position in ``links`` and its path row.
+
+    Takes either path column. Raises :class:`ValueError` for a link id not
+    in ``links`` or a position past the last link.
+    """
+    column = path_column(paths)
+    lists = paths[column].combine_chunks()
+    flat = pc.list_flatten(lists)
+    if column == INDEX_PATH:
+        positions = np.asarray(pc.cast(flat, pa.int64()), dtype=np.int64)
+        if positions.size and positions.max() >= links.num_rows:
+            raise ValueError(f"{INDEX_PATH} holds a position past the last link")
+    else:
+        found = pc.index_in(flat, value_set=links["edge_id"].combine_chunks())
+        if found.null_count:
+            unknown = pc.filter(flat, pc.is_null(found))[0].as_py()
+            raise ValueError(
+                f"a path uses link {unknown!r}, which is not in the link table"
+            )
+        positions = np.asarray(found, dtype=np.int64)
+    rows = np.asarray(pc.list_parent_indices(lists), dtype=np.int64)
+    return positions, rows
+
+
+def merge_paths(paths: pa.Table, drop: Sequence[str] = ()) -> pa.Table:
+    """One row per OD pair and path, with flows summed and the first row's
+    other values, in order of first appearance; ``drop`` names columns to
+    leave out (class columns, say)."""
+    column = path_column(paths)
+    lists = paths[column].combine_chunks()
+    key = pc.binary_join(
+        pa.ListArray.from_arrays(lists.offsets, pc.cast(lists.flatten(), pa.string())),
+        "\x1f",
+    )
+    keyed = pa.table(
+        {
+            "origin_id": paths["origin_id"],
+            "destination_id": paths["destination_id"],
+            "_key": key,
+            "flow": pc.cast(paths["flow"], pa.float64()),
+            "_row": pa.array(np.arange(paths.num_rows)),
+        }
+    )
+    grouped = (
+        keyed.group_by(["origin_id", "destination_id", "_key"], use_threads=False)
+        .aggregate([("flow", "sum"), ("_row", "min")])
+        .sort_by("_row_min")
+    )
+    out = paths.drop_columns(list(drop)).take(grouped["_row_min"])
+    return out.set_column(out.column_names.index("flow"), "flow", grouped["flow_sum"])
+
+
+def pair_means(
+    paths: pa.Table, value: pa.Array | pa.ChunkedArray | None = None
+) -> pa.Table:
+    """Per OD pair: total ``flow`` and the flow-weighted ``mean`` of
+    ``value`` (one per row; the ``cost`` column by default)."""
+    flow = pc.cast(paths["flow"], pa.float64())
+    value = paths["cost"] if value is None else value
+    grouped = (
+        pa.table(
+            {
+                "origin_id": paths["origin_id"],
+                "destination_id": paths["destination_id"],
+                "flow": flow,
+                "weighted": pc.multiply(flow, pc.cast(value, pa.float64())),
+            }
+        )
+        .group_by(["origin_id", "destination_id"], use_threads=False)
+        .aggregate([("flow", "sum"), ("weighted", "sum")])
+    )
+    return pa.table(
+        {
+            "origin_id": grouped["origin_id"],
+            "destination_id": grouped["destination_id"],
+            "flow": grouped["flow_sum"],
+            "mean": pc.divide(grouped["weighted_sum"], grouped["flow_sum"]),
+        }
+    )
+
+
 def paths_to_index(paths: pa.Table, links: pa.Table) -> pa.Table:
     """``paths`` with ``edge_path`` (link ids) replaced by
     ``edge_index_path`` (positions of the links in ``links``)."""
@@ -120,22 +204,7 @@ def sum_link_attributes(
         return paths
 
     edge_ids = links["edge_id"]
-    column = path_column(paths)
-    edge_paths = paths[column].combine_chunks()
-    flat = pc.list_flatten(edge_paths)
-    parents = np.asarray(pc.list_parent_indices(edge_paths), dtype=np.int64)
-    if column == INDEX_PATH:
-        positions = pc.cast(flat, pa.int64())
-        if pc.any(pc.greater_equal(positions, links.num_rows)).as_py():
-            raise ValueError(f"{INDEX_PATH} holds a position past the last link")
-    else:
-        positions = pc.index_in(flat, value_set=edge_ids.combine_chunks())
-    if positions.null_count:
-        unknown = pc.filter(flat, pc.is_null(positions))[0].as_py()
-        raise ValueError(
-            f"a path uses link {unknown!r}, which is not in the link table"
-        )
-    positions = np.asarray(positions, dtype=np.int64)
+    positions, parents = path_link_positions(paths, links)
 
     for name in attributes:
         values = np.asarray(
@@ -183,17 +252,7 @@ class LinkPathIndex:
 
     def __init__(self, paths: pa.Table, links: pa.Table):
         self._edge_ids = links["edge_id"].combine_chunks()
-        column = path_column(paths)
-        edge_paths = paths[column].combine_chunks()
-        flat = pc.list_flatten(edge_paths)
-        if column == INDEX_PATH:
-            positions = np.asarray(flat, dtype=np.int64)
-        else:
-            found = pc.index_in(flat, value_set=self._edge_ids)
-            if found.null_count:
-                raise ValueError("a path uses a link that is not in the link table")
-            positions = np.asarray(found, dtype=np.int64)
-        parents = np.asarray(pc.list_parent_indices(edge_paths), dtype=np.int64)
+        positions, parents = path_link_positions(paths, links)
         order = np.argsort(positions, kind="stable")
         self._rows = parents[order]
         counts = np.bincount(positions, minlength=links.num_rows)

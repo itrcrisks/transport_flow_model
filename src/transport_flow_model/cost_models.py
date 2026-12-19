@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 import pyarrow as pa
@@ -36,6 +36,11 @@ import pyarrow.compute as pc
 
 from transport_flow_model.costs import CostFunction, _as_float_array
 from transport_flow_model.network import Network
+
+#: A link cost no route takes while another exists: what nearly full links
+#: cost in ``"congestion"`` (``saturation_share``) and what removed links cost
+#: while reassigning a disruption.
+PROHIBITIVE_COST = 1.0e18
 
 
 @runtime_checkable
@@ -322,6 +327,16 @@ class Li2026GB:
     flood events (1953-2024) in Great Britain. Transportation Research Part
     D, 155, 105292.
     """
+
+    #: Settings of the ``"congestion"`` method that go with these costs in
+    #: the published model: at most 5 rounds, links counted as full below 1%
+    #: or one vehicle of remaining capacity, and two-way links.
+    METHOD_DEFAULTS: ClassVar[Mapping[str, Any]] = {
+        "max_rounds": 5,
+        "saturation_share": 0.01,
+        "saturation_flow": 1.0,
+        "directed": False,
+    }
 
     length_mile: np.ndarray
     initial_speed: np.ndarray
