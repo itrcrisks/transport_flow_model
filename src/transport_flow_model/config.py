@@ -63,9 +63,9 @@ class NetworkConfig(TableConfig):
     path: Path = Path("network/network.csv")
     columns: dict[str, str] = Field(
         default_factory=lambda: {
-            "from_id": "edge_from",
-            "to_id": "edge_to",
-            "id": "edge_id",
+            "from_id": "from_node",
+            "to_id": "to_node",
+            "id": "link_id",
             "flow_capacity": "capacity",
             "gcost_usd_per_ton": "cost",
             "length_m": "length_m",
@@ -83,7 +83,7 @@ class DemandConfig(TableConfig):
         default_factory=lambda: {
             "origin_id": "origin_id",
             "destination_id": "destination_id",
-            "tons": "value",
+            "tons": "flow",
         }
     )
 
@@ -95,7 +95,7 @@ class ScenariosConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: Path = Path("damages/failure_set.csv")
-    id_column: str = "edge_id"
+    id_column: str = "link_id"
 
 
 class AssignmentConfig(BaseModel):

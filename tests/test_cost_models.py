@@ -24,9 +24,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A", "B", "C"],
-                "edge_to": ["B", "C", "D", "D"],
-                "edge_id": ["road1", "road2", "bus", "road3"],
+                "from_node": ["A", "A", "B", "C"],
+                "to_node": ["B", "C", "D", "D"],
+                "link_id": ["road1", "road2", "bus", "road3"],
                 "cost": [10.0, 12.0, 30.0, 6.0],
                 "capacity": [100.0, 200.0, 50.0, 100.0],
                 "alpha": [0.15, 0.15, 0.0, 0.15],
@@ -142,9 +142,9 @@ def test_speed_flow_curves_only_where_given(network):
 def test_legacy_gb_reproduces_the_published_formula():
     links = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
             "length_mile": [10.0],
             "initial_flow_speeds": [60.0],
             "min_flow_speeds": [20.0],

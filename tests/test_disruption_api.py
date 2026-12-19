@@ -17,9 +17,9 @@ from transport_flow_model import (
 def links():
     return pd.DataFrame(
         {
-            "edge_from": ["A", "C", "B", "B"],
-            "edge_to": ["C", "B", "D", "D"],
-            "edge_id": ["XX", "YY", "ZZ", "AA"],
+            "from_node": ["A", "C", "B", "B"],
+            "to_node": ["C", "B", "D", "D"],
+            "link_id": ["XX", "YY", "ZZ", "AA"],
             "capacity": [100, 100, 50, 100],
             "cost": [20, 10, 5, 50],
         }
@@ -32,7 +32,7 @@ def od():
         {
             "origin_id": ["A", "A", "B"],
             "destination_id": ["B", "C", "D"],
-            "value": [30.0, 90.0, 100.0],
+            "flow": [30.0, 90.0, 100.0],
         }
     )
 

@@ -111,14 +111,14 @@ def disrupt(
         changes = [
             (scenario, _resolve_changes(scenario, links)) for scenario in scenarios
         ]
-        edge_ids = links["edge_id"].combine_chunks()
+        link_ids = links["link_id"].combine_chunks()
         for scenario, (removed, new_costs) in changes:
             if new_costs:
                 raise NotImplementedError(
                     f'Scenario {scenario.id!r} changes link costs; reroute="reassign" '
                     "only supports removals, since the cost model sets link costs"
                 )
-            if skip_unaffected and not _affects_flow(edge_ids, links["flow"], removed):
+            if skip_unaffected and not _affects_flow(link_ids, links["flow"], removed):
                 skipped.append(scenario)
                 continue
             tables = reassigner.evaluate(removed)

@@ -33,10 +33,10 @@ def _msa(network, demand, **options):
 
 
 def _path_link_sums(result, links):
-    positions = {edge: i for i, edge in enumerate(links["edge_id"].to_pylist())}
+    positions = {edge: i for i, edge in enumerate(links["link_id"].to_pylist())}
     sums = np.zeros(links.num_rows)
     for path, flow in zip(
-        result.paths["edge_path"].to_pylist(), result.paths["flow"].to_pylist()
+        result.paths["link_path"].to_pylist(), result.paths["flow"].to_pylist()
     ):
         for edge in path:
             sums[positions[edge]] += flow
@@ -59,16 +59,16 @@ def test_path_flows_reproduce_link_flows(siouxfalls, passes):
     demand_pairs = (
         demand.to_table()
         .group_by(["origin_id", "destination_id"])
-        .aggregate([("value", "sum")])
+        .aggregate([("flow", "sum")])
     )
     assert pc.sum(per_pair["flow_sum"]).as_py() == pytest.approx(
-        pc.sum(demand_pairs["value_sum"]).as_py()
+        pc.sum(demand_pairs["flow_sum"]).as_py()
     )
     keys = list(
         zip(
             result.paths["origin_id"].to_pylist(),
             result.paths["destination_id"].to_pylist(),
-            map(tuple, result.paths["edge_path"].to_pylist()),
+            map(tuple, result.paths["link_path"].to_pylist()),
         )
     )
     assert len(keys) == len(set(keys))
@@ -79,12 +79,12 @@ def test_paths_are_priced_at_congested_costs(siouxfalls):
     result = _msa(network, demand, max_iterations=30)
     costs = dict(
         zip(
-            result.link_flows["edge_id"].to_pylist(),
+            result.link_flows["link_id"].to_pylist(),
             result.link_flows["congested_cost"].to_pylist(),
         )
     )
     for path, cost in zip(
-        result.paths["edge_path"].to_pylist()[:50],
+        result.paths["link_path"].to_pylist()[:50],
         result.paths["cost"].to_pylist()[:50],
     ):
         assert cost == pytest.approx(sum(costs[edge] for edge in path))
@@ -115,14 +115,14 @@ def test_msa_baseline_runs_disruption(siouxfalls):
     base = _msa(network, demand, max_iterations=40)
     links = network.to_table()
     index = LinkPathIndex(base.paths, links)
-    busiest = links["edge_id"][
+    busiest = links["link_id"][
         int(np.argmax(base.link_flows["flow"].to_numpy()))
     ].as_py()
     scenarios = [Scenario.remove_links("busiest", [busiest])]
     (result,) = disrupt(network, scenarios, base=base).results
     affected = pc.sum(base.paths["flow"].take(index.rows([busiest]))).as_py()
     rerouted = pc.sum(result.rerouted["flow"]).as_py() or 0.0
-    isolated = pc.sum(result.isolated["value"]).as_py() or 0.0
+    isolated = pc.sum(result.isolated["flow"]).as_py() or 0.0
     # Capacity is soft for msa: every affected trip that has another path takes it.
     assert isolated == 0
     assert rerouted == pytest.approx(affected)

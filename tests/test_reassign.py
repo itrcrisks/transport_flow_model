@@ -29,9 +29,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A", "C", "C"],
-                "edge_to": ["B", "B", "B", "A"],
-                "edge_id": ["fast", "slow", "cut", "ca"],
+                "from_node": ["A", "A", "C", "C"],
+                "to_node": ["B", "B", "B", "A"],
+                "link_id": ["fast", "slow", "cut", "ca"],
                 "cost": [1.0, 3.0, 0.5, 0.1],
                 "capacity": [10.0, 1e9, 1e9, 1e9],
                 "alpha": [1.0, 0.0, 0.0, 0.0],
@@ -48,7 +48,7 @@ def demand():
             {
                 "origin_id": ["A", "C"],
                 "destination_id": ["B", "B"],
-                "value": [10.0, 6.0],
+                "flow": [10.0, 6.0],
             }
         )
     )
@@ -97,13 +97,13 @@ def test_reassigned_detours_congest_and_spill_over(network, demand):
     assert _by_pair(reassigned.spillover, "spillover_loss") == {
         ("A", "B"): pytest.approx(10 * 0.6)
     }
-    flows = reassigned.link_flows.to_pandas().set_index("edge_id")
+    flows = reassigned.link_flows.to_pandas().set_index("link_id")
     assert flows.loc["fast", "flow"] == pytest.approx(16.0)
     assert flows.loc["cut", "flow"] == 0.0
     # The changes against the baseline: 6 more on fast and ca, 6 fewer on cut.
     changes = dict(
         zip(
-            reassigned.link_flow_changes["edge_id"].to_pylist(),
+            reassigned.link_flow_changes["link_id"].to_pylist(),
             reassigned.link_flow_changes["flow_change"].to_pylist(),
         )
     )
@@ -121,7 +121,7 @@ def test_unreachable_pairs_are_isolated(network, demand):
     base = _msa(network, demand)
     both = [Scenario.remove_links("both", ["cut", "ca"])]
     (result,) = disrupt(network, both, base=base, reroute="reassign").results
-    assert _by_pair(result.isolated, "value") == {("C", "B"): 6.0}
+    assert _by_pair(result.isolated, "flow") == {("C", "B"): 6.0}
     assert result.isolated["reason"].to_pylist() == ["no_path"]
     assert result.rerouted.num_rows == 0
     assert result.spillover.num_rows == 0
@@ -142,7 +142,7 @@ def test_congestion_baseline_respects_capacity():
     )
     base = assign(tight, demand, "congestion", include_paths=True, cost_model=model)
     links = tight.to_table()
-    busiest = links["edge_id"][
+    busiest = links["link_id"][
         int(np.argmax(base.link_flows["flow"].to_numpy()))
     ].as_py()
     (result,) = disrupt(
@@ -155,11 +155,11 @@ def test_congestion_baseline_respects_capacity():
         base.paths["flow"].take(LinkPathIndex(base.paths, links).rows([busiest]))
     ).as_py()
     moved = (pc.sum(result.rerouted["flow"]).as_py() or 0.0) + (
-        pc.sum(result.isolated["value"]).as_py() or 0.0
+        pc.sum(result.isolated["flow"]).as_py() or 0.0
     )
     assert moved == pytest.approx(affected)
     assert (pc.sum(result.rerouted["flow"]).as_py() or 0.0) > 0
-    flows = result.link_flows.to_pandas().set_index("edge_id")
+    flows = result.link_flows.to_pandas().set_index("link_id")
     assert flows.loc[busiest, "flow"] == pytest.approx(0.0, abs=1e-6)
     assert (flows["flow"] <= flows["capacity"] + 1e-6).all()
     # Spillover goes both ways: links the detours take get dearer, while
@@ -195,9 +195,9 @@ def test_reassign_checks(network, demand):
 def test_li2026_defaults_are_kept():
     links = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
             "length_mile": [1.0],
             "initial_flow_speeds": [60.0],
             "min_flow_speeds": [20.0],
@@ -227,7 +227,7 @@ def test_classes_split_reassigned_results(network):
             {
                 "origin_id": ["A", "A", "C"],
                 "destination_id": ["B", "B", "B"],
-                "value": [6.0, 4.0, 6.0],
+                "flow": [6.0, 4.0, 6.0],
                 "purpose": ["work", "school", "work"],
             }
         )

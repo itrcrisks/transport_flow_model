@@ -287,7 +287,7 @@ class RadiationModel:
         Parameters
         ----------
         network : Network
-            Network object with edge topology and cost attributes. Links with
+            Network object with link topology and cost attributes. Links with
             no ``cost`` (or a missing value) get cost 1.
         """
         self.network = network
@@ -319,7 +319,7 @@ class RadiationModel:
         links = self.network.to_table()
         known = pc.unique(
             pa.chunked_array(
-                links["edge_from"].chunks + links["edge_to"].chunks
+                links["from_node"].chunks + links["to_node"].chunks
             ).combine_chunks()
         )
         try:
@@ -341,9 +341,9 @@ class RadiationModel:
         prepared = core.prepare(
             pa.table(
                 {
-                    "edge_id": pa.array(np.arange(links.num_rows)),
-                    "edge_from": links["edge_from"],
-                    "edge_to": links["edge_to"],
+                    "link_id": pa.array(np.arange(links.num_rows)),
+                    "from_node": links["from_node"],
+                    "to_node": links["to_node"],
                     "cost": cost,
                 }
             )
@@ -518,7 +518,7 @@ class RadiationModel:
             min_flow=min_flow,
         )
         result = matrix_to_frame(
-            t, zones["zone_id"], "value", "origin_id", "destination_id"
+            t, zones["zone_id"], "flow", "origin_id", "destination_id"
         )
         node_of = dict(zip(zones["zone_id"], nodes))
         result["origin_node_id"] = result["origin_id"].map(node_of)

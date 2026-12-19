@@ -21,6 +21,7 @@ from transport_flow_model.network import Network
 from transport_flow_model.paths import (
     path_columns,
 )
+from transport_flow_model.schemas import UNASSIGNED_COLUMNS
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +51,7 @@ def _assign_sequential(
     callback, each round is logged at INFO level.
     """
     od = demand.to_table()
-    core_demand = od.select(["origin_id", "destination_id", "value"]).rename_columns(
-        ["origin_id", "destination_id", "flow"]
-    )
+    core_demand = od.select(["origin_id", "destination_id", "flow"])
     result = core.allocate(
         network.to_table(),
         core_demand,
@@ -68,11 +67,7 @@ def _assign_sequential(
     )
     report = result["report"]
     paths = as_float64(result["od_flows"].select(path_columns(result["od_flows"])))
-    unassigned = as_float64(
-        result["unassigned_od"].select(
-            ["origin_id", "destination_id", "flow", "reason"]
-        )
-    ).rename_columns(["origin_id", "destination_id", "value", "reason"])
+    unassigned = as_float64(result["unassigned_od"].select(list(UNASSIGNED_COLUMNS)))
     return {
         "link_flows": link_flows_table(network.to_table(), result["network_flows"]),
         "skims": _skims_from_paths(paths),

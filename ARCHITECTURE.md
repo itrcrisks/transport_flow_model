@@ -148,8 +148,8 @@ extension is required, not optional: `import transport_flow_model` reaches
 All tables are `pyarrow.Table`. Identifier columns keep the caller's type
 (string or integer); `flow`, `cost` and `value` are `float64` unless noted.
 
-**Link table** (`Network.to_table()`) — required `edge_from`, `edge_to`,
-`edge_id` (unique); any other column is carried as a link attribute.
+**Link table** (`Network.to_table()`) — required `from_node`, `to_node`,
+`link_id` (unique); any other column is carried as a link attribute.
 Attributes the code reads by name: `cost` (free-flow travel time, required by
 assignment), `capacity`, `length`, `alpha`, `beta`.
 
@@ -164,7 +164,7 @@ assignment), `capacity`, `length`, `alpha`, `beta`.
 | `link_flows` | the link table plus `flow`, in network link order |
 | `skims` | `origin_id`, `destination_id`, `cost` (flow-weighted mean over assigned paths) |
 | `unassigned` | `origin_id`, `destination_id`, `value` |
-| `paths` (optional) | `origin_id`, `destination_id`, `flow`, `edge_path` (list of edge ids), `cost` |
+| `paths` (optional) | `origin_id`, `destination_id`, `flow`, `link_path` (list of link ids), `cost` |
 
 plus `gap_history: tuple[float, ...]` and `provenance` (method, options,
 iterations, relative gap, wall time, seed, package and core versions).
@@ -214,4 +214,4 @@ included.
 
 Remaining headroom: a scenario still copies the whole link table
 (`edges_with_flows_removed_from_affected_paths`), so its floor is O(links) —
-0.10 ms of the 0.23 ms here, and a real cost at 10M edges.
+0.10 ms of the 0.23 ms here, and a real cost at 10M links.

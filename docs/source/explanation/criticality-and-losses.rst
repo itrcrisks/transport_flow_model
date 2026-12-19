@@ -16,9 +16,9 @@ Two OD pairs share the ``A -> B -> C`` corridor; one continues to ``D``.
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "A", "C", "A"],
-...             "edge_to": ["B", "C", "C", "D", "D"],
-...             "edge_id": ["AB", "BC", "AC", "CD", "AD"],
+...             "from_node": ["A", "B", "A", "C", "A"],
+...             "to_node": ["B", "C", "C", "D", "D"],
+...             "link_id": ["AB", "BC", "AC", "CD", "AD"],
 ...             "cost": [1, 1, 5, 1, 9],
 ...             "capacity": [100, 100, 100, 100, 100],
 ...         }
@@ -29,7 +29,7 @@ Two OD pairs share the ``A -> B -> C`` corridor; one continues to ``D``.
 ...         {
 ...             "origin_id": ["A", "A"],
 ...             "destination_id": ["C", "D"],
-...             "value": [10, 4],
+...             "flow": [10, 4],
 ...         }
 ...     )
 ... )

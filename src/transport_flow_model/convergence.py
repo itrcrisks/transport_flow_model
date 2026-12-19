@@ -169,7 +169,7 @@ def relative_gap(
             f"{unreachable} OD pairs have unreachable destinations at congested "
             "costs; relative gap is undefined for infeasible demand"
         )
-    values = od["value"].to_numpy(zero_copy_only=False).astype("float64")
+    values = od["flow"].to_numpy(zero_copy_only=False).astype("float64")
     costs = skims["cost"].to_numpy(zero_copy_only=False)
     min_cost_total = float(np.dot(values, costs))
     if min_cost_total <= 0.0:

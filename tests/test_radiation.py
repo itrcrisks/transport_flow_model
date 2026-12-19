@@ -25,9 +25,9 @@ def simple_network():
     """
     network_data = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "B", "B", "D"],
-            "edge_to": ["B", "C", "D", "A", "E"],
-            "edge_id": ["AB", "BC", "BD", "BA", "DE"],
+            "from_node": ["A", "B", "B", "B", "D"],
+            "to_node": ["B", "C", "D", "A", "E"],
+            "link_id": ["AB", "BC", "BD", "BA", "DE"],
             "cost": [1.0, 1.0, 1.0, 1.0, 1.0],
         }
     )
@@ -219,9 +219,9 @@ def test_error_on_insufficient_zones():
     """Test that error is raised if fewer than 2 zones provided."""
     network_data = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "A"],
-            "edge_id": ["AB", "BA"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "A"],
+            "link_id": ["AB", "BA"],
             "cost": [1.0, 1.0],
         }
     )
@@ -436,11 +436,11 @@ def test_flows_returns_demand_ready_table(simple_network):
     assert set(flows.columns) == {
         "origin_id",
         "destination_id",
-        "value",
+        "flow",
         "origin_node_id",
         "destination_node_id",
     }
-    totals = flows.groupby("origin_id")["value"].sum()
+    totals = flows.groupby("origin_id")["flow"].sum()
     assert totals[1] == pytest.approx(100)
     assert totals[2] == pytest.approx(50)
 
@@ -449,9 +449,9 @@ def test_directed_impedance():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B"],
-                "edge_to": ["B", "C"],
-                "edge_id": ["AB", "BC"],
+                "from_node": ["A", "B"],
+                "to_node": ["B", "C"],
+                "link_id": ["AB", "BC"],
                 "cost": [1.0, 2.0],
             }
         )
@@ -560,9 +560,9 @@ def test_impedance_matrix_by_hand():
     missing costs (counted as 1) and integer node ids, in small batches."""
     links = pd.DataFrame(
         {
-            "edge_from": [1, 2, 1, 7],
-            "edge_to": [2, 3, 3, 8],
-            "edge_id": ["a", "b", "c", "d"],
+            "from_node": [1, 2, 1, 7],
+            "to_node": [2, 3, 3, 8],
+            "link_id": ["a", "b", "c", "d"],
             "cost": [1.0, None, 5.0, 2.0],
         }
     )

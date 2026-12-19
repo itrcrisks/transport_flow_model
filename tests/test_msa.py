@@ -63,9 +63,9 @@ def split_network():
     return Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1, 3],
-                "edge_to": [2, 2, 4],
-                "edge_id": [0, 1, 2],
+                "from_node": [1, 1, 3],
+                "to_node": [2, 2, 4],
+                "link_id": [0, 1, 2],
                 "cost": [1.0, 1.2, 1.0],
                 "capacity": [50.0, 50.0, 50.0],
                 "alpha": [0.15, 0.15, 0.15],
@@ -83,7 +83,7 @@ def split_demand():
             {
                 "origin_id": [1, 1],
                 "destination_id": [2, 4],
-                "value": [100.0, 5.0],
+                "flow": [100.0, 5.0],
             }
         )
     )
@@ -382,7 +382,7 @@ def test_unreachable_demand_does_not_raise(split_network, split_demand):
     unassigned = result.unassigned.to_pydict()
     assert unassigned["origin_id"] == [1]
     assert unassigned["destination_id"] == [4]
-    assert unassigned["value"] == [5]
+    assert unassigned["flow"] == [5]
     assert np.isfinite(result.provenance.relative_gap)
     assert result.provenance.relative_gap >= 0.0
     # The unreachable pair still gets a (null-cost) skim row.

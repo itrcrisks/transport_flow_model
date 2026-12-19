@@ -26,9 +26,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A", "A", "E", "E"],
-                "edge_to": ["B", "B", "B", "B", "A"],
-                "edge_id": ["AB1", "AB2", "AB3", "EB", "EA"],
+                "from_node": ["A", "A", "A", "E", "E"],
+                "to_node": ["B", "B", "B", "B", "A"],
+                "link_id": ["AB1", "AB2", "AB3", "EB", "EA"],
                 "cost": [1.0, 2.5, 4.0, 1.0, 0.1],
                 "capacity": [10.0, 1e9, 1e9, 1e9, 1e9],
                 "alpha": [1.0, 0.0, 0.0, 0.0, 0.0],
@@ -45,7 +45,7 @@ def demand():
             {
                 "origin_id": ["A", "E"],
                 "destination_id": ["B", "B"],
-                "value": [20.0, 1.0],
+                "flow": [20.0, 1.0],
             }
         )
     )
@@ -68,7 +68,7 @@ def _congested(network, demand, cost_model):
 def test_congested_results_carry_link_costs(network, demand):
     model = GeneralisedCost.from_network(network, BPR.from_network(network))
     result = _congested(network, demand, model)
-    flows = result.link_flows.to_pandas().set_index("edge_id")
+    flows = result.link_flows.to_pandas().set_index("link_id")
     # All 20 trips A -> B took AB1 (cost 1 when empty): 1 * (1 + 20 / 10).
     assert flows.loc["AB1", "congested_cost"] == pytest.approx(3.0)
     assert flows.loc["AB2", "congested_cost"] == pytest.approx(2.5)
@@ -97,8 +97,8 @@ def test_rerouting_uses_congested_costs(network, demand):
     ).results
     # At empty-network costs E -> B detours via the cheap AB1 (0.1 + 1);
     # at congested costs AB1 costs 3, so it takes AB2 (0.1 + 2.5).
-    assert static.rerouted["edge_path"].to_pylist() == [["EA", "AB1"]]
-    assert busy.rerouted["edge_path"].to_pylist() == [["EA", "AB2"]]
+    assert static.rerouted["link_path"].to_pylist() == [["EA", "AB1"]]
+    assert busy.rerouted["link_path"].to_pylist() == [["EA", "AB2"]]
     assert busy.losses["initial_cost"].to_pylist() == pytest.approx([1.0])
     assert busy.losses["disrupted_cost"].to_pylist() == pytest.approx([2.6])
 
@@ -168,7 +168,7 @@ def test_siouxfalls_congestion_baseline_runs_through_sweep():
         capacity_constrained=False,
         max_iterations=3,
     )
-    edges = network.to_table()["edge_id"].to_pylist()[:10]
+    edges = network.to_table()["link_id"].to_pylist()[:10]
     scenarios = [Scenario.remove_links(f"s{edge}", [edge]) for edge in edges]
     swept = sweep(network, scenarios, base).summary
     summary = disrupt(network, scenarios, base=base).summary()

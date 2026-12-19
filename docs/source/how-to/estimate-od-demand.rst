@@ -16,9 +16,9 @@ zones with a relevance measure, and a mapping from zones to network nodes.
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "B"],
-...             "edge_to": ["B", "C", "A"],
-...             "edge_id": ["AB", "BC", "BA"],
+...             "from_node": ["A", "B", "B"],
+...             "to_node": ["B", "C", "A"],
+...             "link_id": ["AB", "BC", "BA"],
 ...             "cost": [5.0, 3.0, 5.0],
 ...         }
 ...     )
@@ -88,7 +88,7 @@ Convert probabilities to a Demand
 ---------------------------------
 
 The model returns probabilities keyed by **zone id**. Assignment needs
-**node ids** and a ``value`` column, so map them across before building a
+**node ids** and a ``flow`` column, so map them across before building a
 :class:`~transport_flow_model.Demand` — this step is easy to miss, and
 skipping it fails with a dtype mismatch rather than a helpful message.
 
@@ -98,7 +98,7 @@ skipping it fails with a dtype mismatch rather than a helpful message.
 ...     {
 ...         "origin_id": probabilities["origin"].map(zone_to_node),
 ...         "destination_id": probabilities["destination"].map(zone_to_node),
-...         "value": probabilities["probability"] * 1000,
+...         "flow": probabilities["probability"] * 1000,
 ...     }
 ... )
 >>> demand = Demand.from_dataframe(od)
@@ -116,8 +116,8 @@ From here it is an ordinary assignment (see :doc:`assign-demand`):
 
 >>> from transport_flow_model import assign
 >>> result = assign(network, demand, "sequential")
->>> result.link_flows.to_pandas()[["edge_id", "flow"]].round(1).to_dict("records")
-[{'edge_id': 'AB', 'flow': 1000.0}, {'edge_id': 'BC', 'flow': 914.3}, {'edge_id': 'BA', 'flow': 228.6}]
+>>> result.link_flows.to_pandas()[["link_id", "flow"]].round(1).to_dict("records")
+[{'link_id': 'AB', 'flow': 1000.0}, {'link_id': 'BC', 'flow': 914.3}, {'link_id': 'BA', 'flow': 228.6}]
 
 Two pairs are unassigned here, because this toy network has no ``C -> A`` or
 ``C -> B`` route — the radiation model proposes demand between any two
@@ -174,10 +174,10 @@ dropped and their total is spread over the origin's other destinations.
 ...     destination_mass_column="jobs",
 ...     max_impedance=10.0,
 ... )
->>> commute.groupby("origin_id")["value"].sum().round(6).to_dict()
+>>> commute.groupby("origin_id")["flow"].sum().round(6).to_dict()
 {1: 1000.0, 2: 200.0}
 >>> commute_demand = Demand.from_dataframe(
-...     commute[["origin_node_id", "destination_node_id", "value"]].rename(
+...     commute[["origin_node_id", "destination_node_id", "flow"]].rename(
 ...         columns={"origin_node_id": "origin_id", "destination_node_id": "destination_id"}
 ...     )
 ... )

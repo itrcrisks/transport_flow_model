@@ -50,9 +50,9 @@ Defaults match this repository's processed-data conventions:
 >>> NetworkConfig().path
 PosixPath('network/network.csv')
 >>> sorted(NetworkConfig().columns.items())[:3]
-[('flow_capacity', 'capacity'), ('from_id', 'edge_from'), ('gcost_usd_per_ton', 'cost')]
+[('flow_capacity', 'capacity'), ('from_id', 'from_node'), ('gcost_usd_per_ton', 'cost')]
 >>> DemandConfig().path, sorted(DemandConfig().columns.items())
-(PosixPath('od/od.csv'), [('destination_id', 'destination_id'), ('origin_id', 'origin_id'), ('tons', 'value')])
+(PosixPath('od/od.csv'), [('destination_id', 'destination_id'), ('origin_id', 'origin_id'), ('tons', 'flow')])
 
 ``scenarios``
 -------------
@@ -61,7 +61,7 @@ PosixPath('network/network.csv')
 Field               Default                      Meaning
 =================== ============================ =============================
 ``path``            ``damages/failure_set.csv``  Failure set table
-``id_column``       ``edge_id``                  Column naming the link to remove
+``id_column``       ``link_id``                  Column naming the link to remove
 =================== ============================ =============================
 
 One single-link removal scenario is built per row.
@@ -134,9 +134,9 @@ assigns at fixed costs and takes no curve:
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A"],
-...             "edge_to": ["B"],
-...             "edge_id": ["AB"],
+...             "from_node": ["A"],
+...             "to_node": ["B"],
+...             "link_id": ["AB"],
 ...             "cost": [1.0],
 ...             "capacity": [100.0],
 ...         }

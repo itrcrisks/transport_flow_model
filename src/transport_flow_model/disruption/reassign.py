@@ -90,7 +90,7 @@ class Reassigner:
                 f"of {', '.join(REASSIGN_METHODS)}, not {self.method!r}"
             )
         self.index = LinkPathIndex(self.base_paths, self.links)
-        self.edge_ids = self.links["edge_id"].combine_chunks()
+        self.link_ids = self.links["link_id"].combine_chunks()
         self.base_flow = np.asarray(
             pc.fill_null(pc.cast(self.links["flow"], pa.float64()), 0.0).to_numpy(
                 zero_copy_only=False
@@ -108,7 +108,7 @@ class Reassigner:
         removed_mask = (
             np.asarray(
                 pc.is_in(
-                    self.edge_ids, value_set=pa.array(list(removed), self.edge_ids.type)
+                    self.link_ids, value_set=pa.array(list(removed), self.link_ids.type)
                 ),
                 dtype=bool,
             )
@@ -161,9 +161,7 @@ class Reassigner:
         if reachable.num_rows:
             result = assign(
                 Network(table),
-                Demand(
-                    reachable.rename_columns(["origin_id", "destination_id", "value"])
-                ),
+                Demand(reachable),
                 self.method,
                 include_paths=True,
                 path_ids="index",
@@ -172,11 +170,7 @@ class Reassigner:
             rerouted = result.paths
             link_flows = result.link_flows
             if result.unassigned.num_rows:
-                isolated.append(
-                    result.unassigned.rename_columns(
-                        ["origin_id", "destination_id", "flow", "reason"]
-                    )
-                )
+                isolated.append(result.unassigned)
         else:
             rerouted = self.base_paths.slice(0, 0)
             link_flows = _background_only(table, background, model)
@@ -186,7 +180,7 @@ class Reassigner:
         isolated_table = pa.concat_tables(
             [t.cast(isolated[0].schema) for t in isolated if t.num_rows]
             or [isolated[0]]
-        ).rename_columns(["origin_id", "destination_id", "value", "reason"])
+        )
         change = (
             pc.cast(link_flows["flow"], pa.float64()).to_numpy(zero_copy_only=False)
             - self.base_flow
@@ -198,7 +192,7 @@ class Reassigner:
             "link_flows": link_flows,
             "link_flow_changes": pa.table(
                 {
-                    "edge_id": self.links["edge_id"].take(pa.array(changed)),
+                    "link_id": self.links["link_id"].take(pa.array(changed)),
                     "flow_change": pa.array(change[changed], pa.float64()),
                 }
             ),
@@ -298,7 +292,7 @@ def _spillover(unaffected: pa.Table, link_flows: pa.Table) -> pa.Table:
         return empty(SPILLOVER_COLUMNS, unaffected.schema.field("origin_id").type)
     priced = sum_link_attributes(
         unaffected.drop_columns(["cost"]).append_column("_old", unaffected["cost"]),
-        link_flows.select(["edge_id", "congested_cost"]),
+        link_flows.select(["link_id", "congested_cost"]),
         ["congested_cost"],
     )
     old = pair_means(priced, priced["_old"])

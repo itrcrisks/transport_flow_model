@@ -58,9 +58,9 @@ API's, so no preprocessing step is needed:
       "network": {
         "path": "links.csv",
         "columns": {
-          "from_node": "edge_from",
-          "to_node": "edge_to",
-          "link_id": "edge_id",
+          "from_node": "from_node",
+          "to_node": "to_node",
+          "link_id": "link_id",
           "free_flow_time": "cost",
           "lanes_capacity": "capacity"
         }
@@ -118,9 +118,9 @@ network, which is why ``options()`` needs one here:
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A"],
-...             "edge_to": ["B"],
-...             "edge_id": ["AB"],
+...             "from_node": ["A"],
+...             "to_node": ["B"],
+...             "link_id": ["AB"],
 ...             "cost": [1.0],
 ...             "capacity": [100.0],
 ...         }

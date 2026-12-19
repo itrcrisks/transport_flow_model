@@ -10,9 +10,9 @@ from transport_flow_model import Network, datasets
 def links():
     return pd.DataFrame(
         {
-            "edge_from": ["A", "C", "B", "B"],
-            "edge_to": ["C", "B", "D", "D"],
-            "edge_id": ["XX", "YY", "ZZ", "AA"],
+            "from_node": ["A", "C", "B", "B"],
+            "to_node": ["C", "B", "D", "D"],
+            "link_id": ["XX", "YY", "ZZ", "AA"],
             "capacity": [100, 100, 50, 100],
             "cost": [20, 10, 5, 50],
         }
@@ -44,27 +44,27 @@ def test_column_mapping():
     network = Network(
         source,
         columns={
-            "from_id": "edge_from",
-            "to_id": "edge_to",
-            "id": "edge_id",
+            "from_id": "from_node",
+            "to_id": "to_node",
+            "id": "link_id",
             "flow_capacity": "capacity",
         },
     )
     assert network.to_table().column_names == [
-        "edge_from",
-        "edge_to",
-        "edge_id",
+        "from_node",
+        "to_node",
+        "link_id",
         "capacity",
     ]
 
 
 def test_missing_columns_raise(links):
     with pytest.raises(ValueError, match="required link columns"):
-        Network(links.drop(columns=["edge_id"]))
+        Network(links.drop(columns=["link_id"]))
 
 
 def test_duplicate_edge_ids_raise(links):
-    links.loc[1, "edge_id"] = "XX"
+    links.loc[1, "link_id"] = "XX"
     with pytest.raises(ValueError, match="unique"):
         Network(links)
 
@@ -116,3 +116,17 @@ def test_from_tntp_instance():
     assert network.n_links == instance.n_links
     assert "cost" in network.to_table().column_names
     assert "capacity" in network.to_table().column_names
+
+
+def test_old_column_names_name_the_new_ones(links):
+    old = links.rename(
+        columns={"from_node": "edge_from", "to_node": "edge_to", "link_id": "edge_id"}
+    )
+    with pytest.raises(ValueError, match="columns were renamed") as error:
+        Network(old)
+    assert "'edge_from': 'from_node'" in str(error.value)
+    renamed = Network(
+        old,
+        columns={"edge_from": "from_node", "edge_to": "to_node", "edge_id": "link_id"},
+    )
+    assert renamed.to_table().column_names[:3] == ["from_node", "to_node", "link_id"]

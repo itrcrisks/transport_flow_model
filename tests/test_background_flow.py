@@ -9,9 +9,9 @@ from transport_flow_model import Demand, Network, Scenario, assign, disrupt
 def _links(**extra):
     return pd.DataFrame(
         {
-            "edge_from": ["A", "A"],
-            "edge_to": ["B", "B"],
-            "edge_id": ["short", "long"],
+            "from_node": ["A", "A"],
+            "to_node": ["B", "B"],
+            "link_id": ["short", "long"],
             "cost": [1.0, 3.0],
             "capacity": [10.0, 100.0],
             **extra,
@@ -22,14 +22,14 @@ def _links(**extra):
 @pytest.fixture
 def demand():
     return Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [8.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [8.0]})
     )
 
 
 def _flows(result):
     return (
         result.link_flows.to_pandas()
-        .set_index("edge_id")[["background_flow", "assigned_flow", "flow"]]
+        .set_index("link_id")[["background_flow", "assigned_flow", "flow"]]
         .to_dict("index")
     )
 
@@ -50,7 +50,7 @@ def test_background_from_a_previous_result(demand):
     first = assign(
         network,
         Demand(
-            pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [6.0]})
+            pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [6.0]})
         ),
         capacity_constrained=True,
     )
@@ -84,8 +84,8 @@ def test_disruption_keeps_background_in_place(demand):
         network, [Scenario.remove_links("cut", ["long"])], base=base
     ).results
     # The 4 trips on the long link cannot move to the full short link.
-    assert result.isolated["value"].to_pylist() == [4.0]
-    flows = result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+    assert result.isolated["flow"].to_pylist() == [4.0]
+    flows = result.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
     assert flows == {"short": 10.0, "long": 0.0}
 
 
@@ -95,9 +95,9 @@ def test_msa_background_enters_the_costs():
     # 1 * (1 + 6 / 4) = 2.5 before they load anything.
     links = pd.DataFrame(
         {
-            "edge_from": ["A", "A"],
-            "edge_to": ["B", "B"],
-            "edge_id": ["busy", "fixed"],
+            "from_node": ["A", "A"],
+            "to_node": ["B", "B"],
+            "link_id": ["busy", "fixed"],
             "cost": [1.0, 3.0],
             "capacity": [4.0, 1e9],
             "alpha": [1.0, 0.0],
@@ -105,7 +105,7 @@ def test_msa_background_enters_the_costs():
         }
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [4.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [4.0]})
     )
     import warnings
 
@@ -118,7 +118,7 @@ def test_msa_background_enters_the_costs():
             "msa",
             max_iterations=400,
         )
-    on_busy = lambda r: r.link_flows.to_pandas().set_index("edge_id")[
+    on_busy = lambda r: r.link_flows.to_pandas().set_index("link_id")[
         "assigned_flow" if "assigned_flow" in r.link_flows.column_names else "flow"
     ]["busy"]
     # Alone, all 4 fit on the busy link (cost 2 at 4 trips < 3).
@@ -126,6 +126,6 @@ def test_msa_background_enters_the_costs():
     # Behind 6 background trips, the busy link only takes trips while its
     # cost stays below 3: 1 + (6 + x) / 4 = 3 at x = 2.
     assert on_busy(loaded) == pytest.approx(2.0, abs=0.05)
-    flows = loaded.link_flows.to_pandas().set_index("edge_id")
+    flows = loaded.link_flows.to_pandas().set_index("link_id")
     assert flows.loc["busy", "background_flow"] == 6.0
     assert flows.loc["busy", "congested_cost"] == pytest.approx(3.0, abs=0.02)

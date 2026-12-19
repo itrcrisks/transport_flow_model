@@ -88,7 +88,7 @@ fn bench_disruption(c: &mut Criterion) {
             origin: 0,
             destination: 2,
             flow: 10.0,
-            edge_path: vec![0, 1],
+            link_path: vec![0, 1],
             cost: 2.0,
         })
         .collect();
@@ -118,9 +118,9 @@ fn bench_disruption(c: &mut Criterion) {
 /// this bench guards the per-batch resolution that replaced it.
 fn synthetic_network_batch(size: usize) -> RecordBatch {
     let schema = Schema::new(vec![
-        Field::new("edge_from", DataType::Int64, false),
-        Field::new("edge_to", DataType::Int64, false),
-        Field::new("edge_id", DataType::Int64, false),
+        Field::new("from_node", DataType::Int64, false),
+        Field::new("to_node", DataType::Int64, false),
+        Field::new("link_id", DataType::Int64, false),
         Field::new("cost", DataType::Float64, false),
         Field::new("capacity", DataType::Float64, true),
     ]);

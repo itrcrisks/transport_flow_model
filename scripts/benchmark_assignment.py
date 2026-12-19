@@ -264,7 +264,7 @@ def run_case(case: dict) -> dict:
 
     ru_maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_bytes = ru_maxrss if sys.platform == "darwin" else ru_maxrss * 1024
-    unassigned = result.unassigned["value"]
+    unassigned = result.unassigned["flow"]
     return {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "instance": case["instance"],

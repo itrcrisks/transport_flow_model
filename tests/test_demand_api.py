@@ -11,7 +11,7 @@ def od():
         {
             "origin_id": ["A", "A", "B"],
             "destination_id": ["B", "C", "D"],
-            "value": [30, 90, 100],
+            "flow": [30, 90, 100],
         }
     )
 
@@ -24,20 +24,20 @@ def test_construction_and_totals(od):
 
 def test_value_cast_to_float(od):
     demand = Demand(od)
-    assert pa.types.is_float64(demand.to_table()["value"].type)
+    assert pa.types.is_float64(demand.to_table()["flow"].type)
 
 
 def test_column_mapping(od):
     demand = Demand(
-        od.rename(columns={"value": "tons"}),
-        columns={"tons": "value"},
+        od.rename(columns={"flow": "tons"}),
+        columns={"tons": "flow"},
     )
     assert demand.total == 220.0
 
 
 def test_missing_columns_raise(od):
     with pytest.raises(ValueError, match="required demand columns"):
-        Demand(od.drop(columns=["value"]))
+        Demand(od.drop(columns=["flow"]))
 
 
 def test_extra_columns_preserved(od):
@@ -58,3 +58,10 @@ def test_from_tntp_instance():
 def test_from_tntp_requires_instance():
     with pytest.raises(TypeError, match="TNTPInstance"):
         Demand.from_tntp("not-an-instance")
+
+
+def test_old_value_column_names_flow(od):
+    old = od.rename(columns={"flow": "value"})
+    with pytest.raises(ValueError, match="'value': 'flow'"):
+        Demand(old)
+    assert Demand(old, columns={"value": "flow"}).total == Demand(od).total

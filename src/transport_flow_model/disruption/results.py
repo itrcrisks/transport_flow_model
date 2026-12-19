@@ -21,18 +21,18 @@ class ScenarioResult:
     """Result of one scenario (all tables are :class:`pyarrow.Table`).
 
     - ``rerouted``: new paths (``origin_id``, ``destination_id``, ``flow``,
-      ``edge_path``, ``cost``) for flows whose baseline path used a removed
+      ``link_path``, ``cost``) for flows whose baseline path used a removed
       link (and, with ``on_cost_change="reroute"``, a link whose cost changed).
       ``cost`` uses the scenario's link costs.
     - ``isolated``: demand that could not be rerouted (``origin_id``,
-      ``destination_id``, ``value``, ``reason``).
+      ``destination_id``, ``flow``, ``reason``).
     - ``losses``: per OD pair with rerouted or repriced flow: that ``flow``,
       ``initial_cost`` (the pair's mean baseline cost per trip, weighted by
       flow over all its baseline paths), ``disrupted_cost`` (the flow-weighted
       mean cost per trip of its rerouted and repriced paths) and
       ``rerouting_loss``, ``flow * (disrupted_cost - initial_cost)``: the
       extra cost summed over those trips.
-    - ``link_flow_changes``: ``edge_id`` and ``flow_change`` for every link
+    - ``link_flow_changes``: ``link_id`` and ``flow_change`` for every link
       whose flow changed against the baseline.
     - ``repriced``: baseline paths kept although they use a link whose cost
       changed (columns as ``rerouted``), with ``cost`` the baseline path cost
@@ -103,7 +103,7 @@ class DisruptionResults:
         for result in self.results:
             rows["scenario_id"].append(result.scenario.id)
             rows["rerouted_flow"].append(_total(result.rerouted, "flow"))
-            rows["isolated_flow"].append(_total(result.isolated, "value"))
+            rows["isolated_flow"].append(_total(result.isolated, "flow"))
             rows["rerouting_loss"].append(_total(result.losses, "rerouting_loss"))
             rows["repriced_flow"].append(_total(result.repriced, "flow"))
         if any(result.spillover is not None for result in self.results):

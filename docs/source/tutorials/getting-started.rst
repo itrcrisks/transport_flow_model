@@ -41,8 +41,8 @@ turn. Ask for ``include_paths`` — you will need them in step 5.
 Sort it to find where the traffic went:
 
 >>> flows = loaded.link_flows.to_pandas()
->>> flows.nlargest(3, "flow")[["edge_from", "edge_to", "flow"]].to_dict("records")
-[{'edge_from': 10, 'edge_to': 16, 'flow': 28200.0}, {'edge_from': 16, 'edge_to': 10, 'flow': 28100.0}, {'edge_from': 16, 'edge_to': 17, 'flow': 26700.0}]
+>>> flows.nlargest(3, "flow")[["from_node", "to_node", "flow"]].to_dict("records")
+[{'from_node': 10, 'to_node': 16, 'flow': 28200.0}, {'from_node': 16, 'to_node': 10, 'flow': 28100.0}, {'from_node': 16, 'to_node': 17, 'flow': 26700.0}]
 
 The corridor between nodes 10 and 16 is the busiest in the network, in both
 directions.
@@ -82,13 +82,13 @@ averaging the results, until the gap is small enough. Ask for a gap of
 with step 2:
 
 >>> settled = equilibrium.link_flows.to_pandas()
->>> settled.nlargest(3, "flow")[["edge_from", "edge_to", "flow"]].round(0).to_dict("records")
-[{'edge_from': 15, 'edge_to': 10, 'flow': 23210.0}, {'edge_from': 10, 'edge_to': 15, 'flow': 23139.0}, {'edge_from': 10, 'edge_to': 9, 'flow': 21833.0}]
+>>> settled.nlargest(3, "flow")[["from_node", "to_node", "flow"]].round(0).to_dict("records")
+[{'from_node': 15, 'to_node': 10, 'flow': 23210.0}, {'from_node': 10, 'to_node': 15, 'flow': 23139.0}, {'from_node': 10, 'to_node': 9, 'flow': 21833.0}]
 
 A different corridor is busiest. The 10–16 link that dominated step 2 has
 lost more than half its traffic:
 
->>> f"{settled.query('edge_from == 10 and edge_to == 16')['flow'].iloc[0]:.0f}"
+>>> f"{settled.query('from_node == 10 and to_node == 16')['flow'].iloc[0]:.0f}"
 '11047'
 
 28,200 down to 11,047. Once congestion is priced in, traffic spreads onto
@@ -118,7 +118,7 @@ equilibrium can too, if assigned with ``include_paths=True`` (see
 :doc:`../explanation/equilibrium`), but it should be well converged first.
 
 >>> from transport_flow_model import Scenario, disrupt
->>> busiest = int(flows.nlargest(1, "flow").iloc[0]["edge_id"])
+>>> busiest = int(flows.nlargest(1, "flow").iloc[0]["link_id"])
 >>> lose = [Scenario.remove_links("lose_10_16", [busiest])]
 >>> results = disrupt(network, lose, base=loaded)
 >>> results.summary().to_pandas().round(0).to_dict("records")

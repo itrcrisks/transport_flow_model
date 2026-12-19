@@ -20,8 +20,8 @@ is more convenient.
 Network links
 -------------
 
-Build a ``Network`` from a DataFrame with ``edge_from``, ``edge_to`` and
-``edge_id`` columns. Optional columns such as ``cost`` and ``capacity`` are
+Build a ``Network`` from a DataFrame with ``from_node``, ``to_node`` and
+``link_id`` columns. Optional columns such as ``cost`` and ``capacity`` are
 used later when demand is assigned.
 
 >>> import pandas as pd
@@ -29,15 +29,15 @@ used later when demand is assigned.
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "C"],
-...             "edge_to": ["B", "C", "D"],
-...             "edge_id": ["AB", "BC", "CD"],
+...             "from_node": ["A", "B", "C"],
+...             "to_node": ["B", "C", "D"],
+...             "link_id": ["AB", "BC", "CD"],
 ...             "cost": [1, 1, 1],
 ...         }
 ...     )
 ... )
->>> network.to_dataframe()[["edge_from", "edge_to", "edge_id"]].to_dict("records")
-[{'edge_from': 'A', 'edge_to': 'B', 'edge_id': 'AB'}, {'edge_from': 'B', 'edge_to': 'C', 'edge_id': 'BC'}, {'edge_from': 'C', 'edge_to': 'D', 'edge_id': 'CD'}]
+>>> network.to_dataframe()[["from_node", "to_node", "link_id"]].to_dict("records")
+[{'from_node': 'A', 'to_node': 'B', 'link_id': 'AB'}, {'from_node': 'B', 'to_node': 'C', 'link_id': 'BC'}, {'from_node': 'C', 'to_node': 'D', 'link_id': 'CD'}]
 
 Nodes are not declared separately: they are factorized from the link
 endpoints, so this three-link chain has four of them.
@@ -49,7 +49,7 @@ OD demand
 ---------
 
 A ``Demand`` holds one row per origin-destination pair, in
-``origin_id``/``destination_id``/``value`` form. Ids must be node ids of the
+``origin_id``/``destination_id``/``flow`` form. Ids must be node ids of the
 network it will be assigned to.
 
 >>> demand = Demand.from_dataframe(
@@ -57,12 +57,12 @@ network it will be assigned to.
 ...         {
 ...             "origin_id": ["A"],
 ...             "destination_id": ["C"],
-...             "value": [10],
+...             "flow": [10],
 ...         }
 ...     )
 ... )
 >>> demand.to_dataframe().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 10.0}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0}]
 >>> demand.n_pairs, demand.total
 (1, 10.0)
 
@@ -75,7 +75,7 @@ network's own link table with a ``flow`` column appended, so it stays in
 network link order and keeps the attributes you built the network with.
 
 >>> result = assign(network, demand, "sequential")
->>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+>>> result.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AB': 10.0, 'BC': 10.0, 'CD': 0.0}
 
 ``skims`` gives the cost of reaching each destination, and ``unassigned``
@@ -88,11 +88,11 @@ reachable from ``A``.
 0
 
 ``paths`` is populated only when you ask for it, because on a large problem
-it is far bigger than the flows. Each row is one path, with ``edge_path``
+it is far bigger than the flows. Each row is one path, with ``link_path``
 the list of link ids it uses.
 
 >>> detailed = assign(network, demand, "sequential", include_paths=True)
->>> detailed.paths.to_pandas()["edge_path"].apply(list).tolist()
+>>> detailed.paths.to_pandas()["link_path"].apply(list).tolist()
 [['AB', 'BC']]
 
 Provenance
@@ -132,12 +132,12 @@ JSON config do it for you, which is what
 ...     ).to_csv(csv_path, index=False)
 ...     links = pd.read_csv(csv_path).rename(
 ...         columns={
-...             "from_id": "edge_from",
-...             "to_id": "edge_to",
-...             "id": "edge_id",
+...             "from_id": "from_node",
+...             "to_id": "to_node",
+...             "id": "link_id",
 ...             "flow_capacity": "capacity",
 ...             "gcost_usd_per_ton": "cost",
 ...         }
 ...     )
 ...     Network.from_dataframe(links).to_dataframe().to_dict("records")
-[{'edge_from': 'A', 'edge_to': 'B', 'edge_id': 'E1', 'capacity': 100, 'cost': 10.5}]
+[{'from_node': 'A', 'to_node': 'B', 'link_id': 'E1', 'capacity': 100, 'cost': 10.5}]

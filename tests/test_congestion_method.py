@@ -64,7 +64,7 @@ def test_capacity_limits_and_reasons(siouxfalls):
     flows = result.link_flows.to_pandas()
     assert (flows["flow"] <= flows["capacity"] + 1e-6).all()
     assigned = _total(result.paths, "flow")
-    unassigned = _total(result.unassigned, "value")
+    unassigned = _total(result.unassigned, "flow")
     assert assigned + unassigned == pytest.approx(demand.total)
     assert set(result.unassigned["reason"].to_pylist()) <= {"capacity", "no_path"}
     # Runs to completion: no default round limit with a cost model.
@@ -78,7 +78,7 @@ def test_capacity_limits_and_reasons(siouxfalls):
     at_max = capped.unassigned.filter(
         pc.equal(capped.unassigned["reason"], "max_rounds")
     )
-    assert capped.report.flow_at_max_rounds == pytest.approx(_total(at_max, "value"))
+    assert capped.report.flow_at_max_rounds == pytest.approx(_total(at_max, "flow"))
     assert not capped.report.stopped
 
 
@@ -90,14 +90,14 @@ def test_one_row_per_pair_and_path_and_index_paths(siouxfalls):
         zip(
             by_id.paths["origin_id"].to_pylist(),
             by_id.paths["destination_id"].to_pylist(),
-            map(tuple, by_id.paths["edge_path"].to_pylist()),
+            map(tuple, by_id.paths["link_path"].to_pylist()),
         )
     )
     assert len(keys) == len(set(keys))
     by_index = assign(
         network, demand, "congestion", include_paths=True, path_ids="index", **kwargs
     )
-    assert "edge_index_path" in by_index.paths.column_names
+    assert "link_index_path" in by_index.paths.column_names
     assert by_index.link_flows.equals(by_id.link_flows)
 
 
@@ -161,16 +161,16 @@ def test_saturation_penalty_steers_away_from_nearly_full_links():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A"],
-                "edge_to": ["B", "B"],
-                "edge_id": ["cheap", "dear"],
+                "from_node": ["A", "A"],
+                "to_node": ["B", "B"],
+                "link_id": ["cheap", "dear"],
                 "cost": [1.0, 2.0],
                 "capacity": [10.0, 100.0],
             }
         )
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [12.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [12.0]})
     )
     model = BPR.from_network(network)
     plain = assign(network, demand, "congestion", cost_model=model, slices=[0.5, 0.5])
@@ -182,6 +182,6 @@ def test_saturation_penalty_steers_away_from_nearly_full_links():
         slices=[0.5, 0.5],
         saturation_share=0.5,
     )
-    by_link = lambda r: r.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+    by_link = lambda r: r.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
     assert by_link(plain) == {"cheap": 10.0, "dear": 2.0}
     assert by_link(steered) == {"cheap": 6.0, "dear": 6.0}

@@ -13,6 +13,16 @@ the versioning policy in the documentation).
 
 ### Changed (breaking)
 
+- **Links and flows, one vocabulary.** Link table columns are
+  `from_node`, `to_node` and `link_id` (were `edge_from`, `edge_to`,
+  `edge_id`); path columns are `link_path` and `link_index_path` (were
+  `edge_path`, `edge_index_path`); demand, `unassigned` and `isolated`
+  tables have `flow` (was `value`). No aliases: a table with the old names
+  raises `ValueError` naming the new ones, and
+  `Network(links, columns={"edge_from": "from_node", ...})` or
+  `Demand(od, columns={"value": "flow"})` renames on the way in. The
+  `core` sweep scenario keys are `cost_links` and `measure_links`. The
+  example data and config files use the new names.
 - **One name for what prices links:** `"msa"`, `relative_gap` and
   `link_costs` take `cost_model=` (a `LinkCostModel` or a cost function)
   instead of `cost_function=`, as `"congestion"` does; the config file's

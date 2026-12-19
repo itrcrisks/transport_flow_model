@@ -13,7 +13,7 @@ def demand():
             {
                 "origin_id": ["A", "A", "A", "B", "C", "C"],
                 "destination_id": ["X", "Y", "Z", "X", "X", "Y"],
-                "value": [6.0, 3.0, 1.0, 0.5, 4.0, 0.2],
+                "flow": [6.0, 3.0, 1.0, 0.5, 4.0, 0.2],
             }
         )
     )
@@ -22,7 +22,7 @@ def demand():
 def _by_pair(demand):
     frame = demand.to_dataframe()
     return {
-        (o, d): v for o, d, v in zip(frame.origin_id, frame.destination_id, frame.value)
+        (o, d): v for o, d, v in zip(frame.origin_id, frame.destination_id, frame.flow)
     }
 
 
@@ -53,7 +53,7 @@ def test_pairs_split_into_classes_are_judged_whole():
             {
                 "origin_id": ["A", "A", "A"],
                 "destination_id": ["X", "X", "Y"],
-                "value": [1.5, 1.0, 10.0],
+                "flow": [1.5, 1.0, 10.0],
                 "purpose": ["work", "school", "work"],
             }
         )

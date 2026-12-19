@@ -238,13 +238,13 @@ pub struct PreparedNetwork {
     node_id_to_internal: HashMap<ExternalId, usize>,
     edge_kind: IdKind,
     node_kind: IdKind,
-    /// Write paths as `edge_index_path` (link positions) rather than as
-    /// `edge_path` (link ids).
+    /// Write paths as `link_index_path` (link positions) rather than as
+    /// `link_path` (link ids).
     pub index_paths: bool,
 }
 
 /// Column holding paths as lists of link positions in network link order.
-pub const INDEX_PATH_COLUMN: &str = "edge_index_path";
+pub const INDEX_PATH_COLUMN: &str = "link_index_path";
 
 pub struct PreparedDemands {
     pub demands: Vec<Demand>,
@@ -324,8 +324,8 @@ pub type FourStreams<'py> = (
 );
 
 pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, String> {
-    let node_kind = first_id_kind(batches, "edge_from")?;
-    let edge_kind = first_id_kind(batches, "edge_id")?;
+    let node_kind = first_id_kind(batches, "from_node")?;
+    let edge_kind = first_id_kind(batches, "link_id")?;
     let mut node_ids = Vec::new();
     let mut node_id_to_internal = HashMap::new();
     let mut edge_ids = Vec::new();
@@ -333,32 +333,32 @@ pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwor
     let mut edges = Vec::new();
 
     for batch in batches {
-        let from = id_column(batch, "edge_from")?;
-        let to = id_column(batch, "edge_to")?;
-        let id = id_column(batch, "edge_id")?;
-        ensure_compatible_id_kind("edge_from", &node_kind, "edge_from", &from.kind)?;
-        ensure_compatible_id_kind("edge_to", &node_kind, "edge_to", &to.kind)?;
-        ensure_compatible_id_kind("edge_id", &edge_kind, "edge_id", &id.kind)?;
+        let from = id_column(batch, "from_node")?;
+        let to = id_column(batch, "to_node")?;
+        let id = id_column(batch, "link_id")?;
+        ensure_compatible_id_kind("from_node", &node_kind, "from_node", &from.kind)?;
+        ensure_compatible_id_kind("to_node", &node_kind, "to_node", &to.kind)?;
+        ensure_compatible_id_kind("link_id", &edge_kind, "link_id", &id.kind)?;
         let cost = NumericColumn::optional(batch, "cost")?;
         let capacity = NumericColumn::optional(batch, "capacity")?;
         let flow = NumericColumn::optional(batch, "flow")?;
 
         for row in 0..batch.num_rows() {
-            let edge_external_id = id.value("edge_id", row)?;
+            let edge_external_id = id.value("link_id", row)?;
             if edge_id_to_internal.contains_key(&edge_external_id) {
-                return Err(format!("duplicate edge_id value at row {row}"));
+                return Err(format!("duplicate link_id value at row {row}"));
             }
-            let edge_id = edge_ids.len();
-            edge_id_to_internal.insert(edge_external_id.clone(), edge_id);
+            let link_id = edge_ids.len();
+            edge_id_to_internal.insert(edge_external_id.clone(), link_id);
             edge_ids.push(edge_external_id);
 
             let from = intern_node(
-                from.value("edge_from", row)?,
+                from.value("from_node", row)?,
                 &mut node_ids,
                 &mut node_id_to_internal,
             );
             let to = intern_node(
-                to.value("edge_to", row)?,
+                to.value("to_node", row)?,
                 &mut node_ids,
                 &mut node_id_to_internal,
             );
@@ -366,7 +366,7 @@ pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwor
             edges.push(Edge {
                 from,
                 to,
-                id: edge_id,
+                id: link_id,
                 cost: numeric_or_default(cost.as_ref(), row, 1.0),
                 capacity: optional_numeric(capacity.as_ref(), row),
                 flow: numeric_or_default(flow.as_ref(), row, 0.0),
@@ -394,11 +394,11 @@ fn prepare_demands_batches(
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
         let destinations = id_column(batch, "destination_id")?;
-        ensure_compatible_id_kind("origin_id", &network.node_kind, "edge_from", &origins.kind)?;
+        ensure_compatible_id_kind("origin_id", &network.node_kind, "from_node", &origins.kind)?;
         ensure_compatible_id_kind(
             "destination_id",
             &network.node_kind,
-            "edge_from",
+            "from_node",
             &destinations.kind,
         )?;
         let flows = NumericColumn::required(batch, "flow")?;
@@ -423,11 +423,11 @@ fn prepare_skim_pairs_batches(
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
         let destinations = id_column(batch, "destination_id")?;
-        ensure_compatible_id_kind("origin_id", &network.node_kind, "edge_from", &origins.kind)?;
+        ensure_compatible_id_kind("origin_id", &network.node_kind, "from_node", &origins.kind)?;
         ensure_compatible_id_kind(
             "destination_id",
             &network.node_kind,
-            "edge_from",
+            "from_node",
             &destinations.kind,
         )?;
         for row in 0..batch.num_rows() {
@@ -484,8 +484,8 @@ impl PreparedOdPaths {
     /// of the baseline path set.
     pub fn for_failed_edges(&self, failed_edges: &[usize]) -> DisruptionInputs {
         let mut rows = Vec::new();
-        for edge_id in failed_edges {
-            if let Some(slice) = self.rows_for_edge(*edge_id) {
+        for link_id in failed_edges {
+            if let Some(slice) = self.rows_for_edge(*link_id) {
                 rows.extend_from_slice(slice);
             }
         }
@@ -508,9 +508,9 @@ impl PreparedOdPaths {
         }
     }
 
-    pub(crate) fn rows_for_edge(&self, edge_id: usize) -> Option<&[u32]> {
-        let start = *self.indptr.get(edge_id)? as usize;
-        let end = *self.indptr.get(edge_id + 1)? as usize;
+    pub(crate) fn rows_for_edge(&self, link_id: usize) -> Option<&[u32]> {
+        let start = *self.indptr.get(link_id)? as usize;
+        let end = *self.indptr.get(link_id + 1)? as usize;
         Some(&self.rows_by_edge[start..end])
     }
 }
@@ -529,21 +529,21 @@ fn prepare_od_paths_batches(
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
         let destinations = id_column(batch, "destination_id")?;
-        ensure_compatible_id_kind("origin_id", &network.node_kind, "edge_from", &origins.kind)?;
+        ensure_compatible_id_kind("origin_id", &network.node_kind, "from_node", &origins.kind)?;
         ensure_compatible_id_kind(
             "destination_id",
             &network.node_kind,
-            "edge_from",
+            "from_node",
             &destinations.kind,
         )?;
-        // Paths are link ids (`edge_path`) or link positions
-        // (`edge_index_path`); outputs follow the form of the input.
+        // Paths are link ids (`link_path`) or link positions
+        // (`link_index_path`); outputs follow the form of the input.
         network.index_paths = batch.column_by_name(INDEX_PATH_COLUMN).is_some();
         let paths = if network.index_paths {
             PathColumn::positions(required_column(batch, INDEX_PATH_COLUMN)?.as_ref())?
         } else {
             PathColumn::ids(
-                required_column(batch, "edge_path")?.as_ref(),
+                required_column(batch, "link_path")?.as_ref(),
                 &network.edge_kind,
             )?
         };
@@ -555,18 +555,18 @@ fn prepare_od_paths_batches(
             let destination = network.intern_node_id(destinations.value("destination_id", row)?);
             let flow = flow_column.value("flow", row)?;
             let cost = cost_column.value("cost", row)?;
-            let edge_path = paths.row(row, network)?;
+            let link_path = paths.row(row, network)?;
 
-            for edge_id in &edge_path {
-                current_edge_flows[*edge_id] += flow;
-                uses_per_edge[*edge_id] += 1;
+            for link_id in &link_path {
+                current_edge_flows[*link_id] += flow;
+                uses_per_edge[*link_id] += 1;
             }
 
             flows.push(OdFlow {
                 origin,
                 destination,
                 flow,
-                edge_path,
+                link_path,
                 cost,
             });
         }
@@ -600,9 +600,9 @@ fn build_edge_index(flows: &[OdFlow], uses_per_edge: &[u32]) -> (Vec<u32>, Vec<u
     let mut rows_by_edge = vec![0u32; total as usize];
     let mut next = indptr.clone();
     for (row, flow) in flows.iter().enumerate() {
-        for edge_id in &flow.edge_path {
-            rows_by_edge[next[*edge_id] as usize] = row as u32;
-            next[*edge_id] += 1;
+        for link_id in &flow.link_path {
+            rows_by_edge[next[*link_id] as usize] = row as u32;
+            next[*link_id] += 1;
         }
     }
 
@@ -736,7 +736,7 @@ pub fn decode_edge_ids_ffi(
 ) -> Result<Vec<Option<usize>>, String> {
     let iterator = edge_ids
         .try_iter()
-        .map_err(|_| "link ids must be an iterable of edge ids".to_string())?;
+        .map_err(|_| "link ids must be an iterable of link ids".to_string())?;
     let mut decoded = Vec::new();
     for value in iterator {
         let value = value.map_err(|error| error.to_string())?;
@@ -766,9 +766,9 @@ pub fn scenario_detail_to_ffi<'py>(
 
 fn py_external_id(value: &Bound<'_, PyAny>, kind: &IdKind) -> Result<ExternalId, String> {
     if value.is_instance_of::<PyBool>() {
-        return Err("failed_edges values must match the network edge_id type".to_string());
+        return Err("failed link values must match the network link_id type".to_string());
     }
-    let wrong_type = || format!("failed_edges values must be {}s", kind.family.name());
+    let wrong_type = || format!("failed link values must be {}s", kind.family.name());
     match kind.family {
         IdFamily::String => value.extract::<String>().map(ExternalId::String),
         IdFamily::Signed => value.extract::<i64>().map(ExternalId::Signed),
@@ -806,8 +806,8 @@ fn ensure_compatible_id_kind(
     }
 }
 
-/// A batch's paths, as link positions (`edge_index_path`) or link ids
-/// (`edge_path`), read once per batch.
+/// A batch's paths, as link positions (`link_index_path`) or link ids
+/// (`link_path`), read once per batch.
 enum PathColumn {
     Positions(ListColumn, Int64Array),
     Ids(ListColumn, IdColumn),
@@ -834,12 +834,12 @@ impl PathColumn {
     }
 
     fn ids(array: &dyn Array, edge_kind: &IdKind) -> Result<Self, String> {
-        let list = ListColumn::new(array, "edge_path must be a list of edge ids")?;
-        let ids = IdColumn::new(list.values.as_ref(), "edge_path").map_err(|_| {
-            "edge_path list values have unsupported id type; supported id types are string and integer"
+        let list = ListColumn::new(array, "link_path must be a list of link ids")?;
+        let ids = IdColumn::new(list.values.as_ref(), "link_path").map_err(|_| {
+            "link_path list values have unsupported id type; supported id types are string and integer"
                 .to_string()
         })?;
-        ensure_compatible_id_kind("edge_path", edge_kind, "edge_id", &ids.kind)?;
+        ensure_compatible_id_kind("link_path", edge_kind, "link_id", &ids.kind)?;
         Ok(Self::Ids(list, ids))
     }
 
@@ -872,16 +872,16 @@ impl PathColumn {
             }
             Self::Ids(list, ids) => {
                 if list.is_null(row) {
-                    return Err("edge_path cannot contain null values".to_string());
+                    return Err("link_path cannot contain null values".to_string());
                 }
                 list.range(row)
                     .map(|item| {
-                        let id = ids.value("edge_path", item)?;
+                        let id = ids.value("link_path", item)?;
                         network
                             .edge_id_to_internal
                             .get(&id)
                             .copied()
-                            .ok_or_else(|| "edge_path contains an unknown edge_id".to_string())
+                            .ok_or_else(|| "link_path contains an unknown link_id".to_string())
                     })
                     .collect()
             }
@@ -932,11 +932,11 @@ fn node_id_array(
 }
 
 fn od_flows_batch(rows: &[OdFlow], network: &PreparedNetwork) -> Result<RecordBatch, String> {
-    let (path_column, edge_path) = if network.index_paths {
+    let (path_column, link_path) = if network.index_paths {
         (INDEX_PATH_COLUMN, index_path_array(rows)?)
     } else {
         // The path array picks its own type (see `edge_path_array`).
-        ("edge_path", edge_path_array(rows, network)?)
+        ("link_path", edge_path_array(rows, network)?)
     };
     record_batch(vec![
         (
@@ -950,7 +950,7 @@ fn od_flows_batch(rows: &[OdFlow], network: &PreparedNetwork) -> Result<RecordBa
             false,
         ),
         ("flow", float_array(rows.iter().map(|row| row.flow)), false),
-        (path_column, edge_path, false),
+        (path_column, link_path, false),
         ("cost", float_array(rows.iter().map(|row| row.cost)), false),
     ])
 }
@@ -961,20 +961,20 @@ fn network_flows_batch(
 ) -> Result<RecordBatch, String> {
     let edge_ids = id_array(
         rows.iter()
-            .map(|row| external_edge_id(network, row.edge_id)),
+            .map(|row| external_edge_id(network, row.link_id)),
         &network.edge_kind,
     )?;
     let capacity = Float64Array::from(rows.iter().map(|row| row.capacity).collect::<Vec<_>>());
     record_batch(vec![
-        ("edge_id", edge_ids, false),
+        ("link_id", edge_ids, false),
         (
-            "edge_from",
-            node_id_array(network, rows.iter().map(|row| row.edge_from))?,
+            "from_node",
+            node_id_array(network, rows.iter().map(|row| row.from_node))?,
             false,
         ),
         (
-            "edge_to",
-            node_id_array(network, rows.iter().map(|row| row.edge_to))?,
+            "to_node",
+            node_id_array(network, rows.iter().map(|row| row.to_node))?,
             false,
         ),
         ("cost", float_array(rows.iter().map(|row| row.cost)), false),
@@ -1051,14 +1051,14 @@ fn external_edge_id(network: &PreparedNetwork, id: usize) -> Result<&ExternalId,
     network
         .edge_ids
         .get(id)
-        .ok_or_else(|| format!("internal edge id {id} has no external id"))
+        .ok_or_else(|| format!("internal link id {id} has no external id"))
 }
 
 /// Arrow's `List` and `Utf8` arrays address their contents with 32-bit
 /// offsets, so neither may hold more than this many elements or bytes.
 const MAX_32BIT_OFFSET: usize = i32::MAX as usize;
 
-/// The `edge_path` column: one list of external edge ids per row.
+/// The `link_path` column: one list of external edge ids per row.
 ///
 /// String ids are written as `Utf8`, or as `LargeUtf8` when the ids would
 /// pass the 2 GiB that `Utf8` can address (or the input ids were already
@@ -1075,7 +1075,7 @@ fn edge_path_array_with_limit(
     network: &PreparedNetwork,
     limit: usize,
 ) -> Result<ArrayRef, String> {
-    let total_links = rows.iter().map(|row| row.edge_path.len()).sum::<usize>();
+    let total_links = rows.iter().map(|row| row.link_path.len()).sum::<usize>();
     if total_links > limit {
         return Err(format!(
             "the paths hold {total_links} link ids in total, more than the {limit} \
@@ -1091,17 +1091,17 @@ fn edge_path_array_with_limit(
     };
     let ids = id_array(
         rows.iter()
-            .flat_map(|row| &row.edge_path)
+            .flat_map(|row| &row.link_path)
             .map(|edge| external_edge_id(network, *edge)),
         &kind,
     )?;
-    list_array(rows.iter().map(|row| row.edge_path.len()), ids)
+    list_array(rows.iter().map(|row| row.link_path.len()), ids)
 }
 
-/// The `edge_index_path` column: one list of link positions (`int32`) per
+/// The `link_index_path` column: one list of link positions (`int32`) per
 /// row, about a quarter the size of string link ids.
 fn index_path_array(rows: &[OdFlow]) -> Result<ArrayRef, String> {
-    let total_links = rows.iter().map(|row| row.edge_path.len()).sum::<usize>();
+    let total_links = rows.iter().map(|row| row.link_path.len()).sum::<usize>();
     if total_links > MAX_32BIT_OFFSET {
         return Err(format!(
             "the paths hold {total_links} link positions in total, more than the \
@@ -1110,13 +1110,13 @@ fn index_path_array(rows: &[OdFlow]) -> Result<ArrayRef, String> {
     }
     let positions = rows
         .iter()
-        .flat_map(|row| &row.edge_path)
+        .flat_map(|row| &row.link_path)
         .map(|edge| {
             i32::try_from(*edge).map_err(|_| format!("link position {edge} does not fit in int32"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     list_array(
-        rows.iter().map(|row| row.edge_path.len()),
+        rows.iter().map(|row| row.link_path.len()),
         Arc::new(Int32Array::from(positions)) as ArrayRef,
     )
 }
@@ -1133,8 +1133,8 @@ fn list_array(lengths: impl Iterator<Item = usize>, values: ArrayRef) -> Result<
 /// Total bytes of the string edge ids in `rows`' paths.
 fn string_path_bytes(rows: &[OdFlow], network: &PreparedNetwork) -> usize {
     rows.iter()
-        .flat_map(|row| &row.edge_path)
-        .map(|edge_id| match network.edge_ids.get(*edge_id) {
+        .flat_map(|row| &row.link_path)
+        .map(|link_id| match network.edge_ids.get(*link_id) {
             Some(ExternalId::String(value)) => value.len(),
             _ => 0,
         })
@@ -1230,9 +1230,9 @@ mod tests {
 
     fn string_network_batch() -> RecordBatch {
         let schema = Arc::new(Schema::new(vec![
-            Field::new("edge_from", DataType::Utf8, false),
-            Field::new("edge_to", DataType::Utf8, false),
-            Field::new("edge_id", DataType::Utf8, false),
+            Field::new("from_node", DataType::Utf8, false),
+            Field::new("to_node", DataType::Utf8, false),
+            Field::new("link_id", DataType::Utf8, false),
             Field::new("cost", DataType::Float64, false),
             Field::new("capacity", DataType::Float64, true),
         ]));
@@ -1283,9 +1283,9 @@ mod tests {
     #[test]
     fn rejects_duplicate_edge_ids() {
         let schema = Arc::new(Schema::new(vec![
-            Field::new("edge_from", DataType::Utf8, false),
-            Field::new("edge_to", DataType::Utf8, false),
-            Field::new("edge_id", DataType::Utf8, false),
+            Field::new("from_node", DataType::Utf8, false),
+            Field::new("to_node", DataType::Utf8, false),
+            Field::new("link_id", DataType::Utf8, false),
         ]));
         let batch = RecordBatch::try_new(
             schema,
@@ -1298,10 +1298,10 @@ mod tests {
         .unwrap();
 
         let error = match prepare_network_batches(&[batch]) {
-            Ok(_) => panic!("duplicate edge_id was accepted"),
+            Ok(_) => panic!("duplicate link_id was accepted"),
             Err(error) => error,
         };
-        assert!(error.contains("duplicate edge_id"));
+        assert!(error.contains("duplicate link_id"));
     }
 
     #[test]
@@ -1316,7 +1316,7 @@ mod tests {
             Field::new("destination_id", DataType::Utf8, false),
             Field::new("flow", DataType::Float64, false),
             Field::new(
-                "edge_path",
+                "link_path",
                 DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
                 false,
             ),
@@ -1338,7 +1338,7 @@ mod tests {
         let inputs = paths.for_failed_edges(&[1]);
 
         assert_eq!(paths.current_edge_flows(), &[0.0, 7.0, 7.0]);
-        assert_eq!(inputs.affected_flows[0].edge_path, vec![1, 2]);
+        assert_eq!(inputs.affected_flows[0].link_path, vec![1, 2]);
         assert_eq!(inputs.initial_costs_by_od, vec![(0, 1, 8.0)]);
 
         // The path uses links 1 and 2, so the index reaches it from either,
@@ -1357,7 +1357,7 @@ mod tests {
             origin: 0,
             destination: 1,
             flow: 7.0,
-            edge_path: vec![1, 2],
+            link_path: vec![1, 2],
             cost: 8.0,
         }];
         let fits = edge_path_array_with_limit(&rows, &network, 1000).unwrap();
@@ -1386,13 +1386,13 @@ mod tests {
                 origin: 0,
                 destination: 1,
                 flow: 7.0,
-                edge_path: vec![1, 2],
+                link_path: vec![1, 2],
                 cost: 8.0,
             }],
             network_flows: vec![EdgeFlow {
-                edge_id: 1,
-                edge_from: 0,
-                edge_to: 2,
+                link_id: 1,
+                from_node: 0,
+                to_node: 2,
                 cost: 3.0,
                 capacity: Some(100.0),
                 flow: 7.0,
@@ -1410,7 +1410,7 @@ mod tests {
             .downcast_ref::<StringArray>()
             .unwrap();
         let edge_ids = network_flows
-            .column_by_name("edge_id")
+            .column_by_name("link_id")
             .unwrap()
             .as_any()
             .downcast_ref::<StringArray>()

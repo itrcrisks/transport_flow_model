@@ -26,16 +26,16 @@ def small():
     # C -> D uses CD (cost 2). "minutes" doubles cost, to check measures.
     links = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "A", "C", "A"],
-            "edge_to": ["B", "D", "C", "D", "D"],
-            "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+            "from_node": ["A", "B", "A", "C", "A"],
+            "to_node": ["B", "D", "C", "D", "D"],
+            "link_id": ["AB", "BD", "AC", "CD", "AD"],
             "cost": [1.0, 1.0, 2.0, 2.0, 5.0],
             "minutes": [2.0, 2.0, 4.0, 4.0, 10.0],
             "capacity": [100, 100, 100, 100, 6],
         }
     )
     od = pd.DataFrame(
-        {"origin_id": ["A", "C"], "destination_id": ["D", "D"], "value": [10.0, 3.0]}
+        {"origin_id": ["A", "C"], "destination_id": ["D", "D"], "flow": [10.0, 3.0]}
     )
     network = Network(links)
     base = assign(network, Demand(od), include_paths=True, capacity_constrained=True)
@@ -91,7 +91,7 @@ def test_details_match_disrupt(small):
         ).results
     }
     swept = sweep(network, SCENARIOS, base, detail=True)
-    base_flows = base.link_flows.to_pandas().set_index("edge_id")["flow"]
+    base_flows = base.link_flows.to_pandas().set_index("link_id")["flow"]
     for scenario_id, result in expected.items():
         detail = swept.details[scenario_id]
         for name in ("rerouted", "isolated", "repriced"):
@@ -99,8 +99,8 @@ def test_details_match_disrupt(small):
             want = getattr(result, name)
             want = want.to_pandas() if want is not None else got.iloc[0:0]
             for frame in (got, want):
-                if "edge_path" in frame:
-                    frame["edge_path"] = frame["edge_path"].map(tuple)
+                if "link_path" in frame:
+                    frame["link_path"] = frame["link_path"].map(tuple)
             key = list(got.columns)
             assert got.sort_values(key).to_dict("records") == want[key].sort_values(
                 key
@@ -113,9 +113,9 @@ def test_details_match_disrupt(small):
             check_dtype=False,
         )
         # Link flow changes are the scenario's link flows less the baseline.
-        after = result.link_flows.to_pandas().set_index("edge_id")["flow"]
+        after = result.link_flows.to_pandas().set_index("link_id")["flow"]
         changes = (after - base_flows).loc[lambda c: c.abs() > 1e-9]
-        got_changes = detail.link_flow_changes.to_pandas().set_index("edge_id")[
+        got_changes = detail.link_flow_changes.to_pandas().set_index("link_id")[
             "flow_change"
         ]
         pd.testing.assert_series_equal(
@@ -148,7 +148,7 @@ def test_details_are_scenario_results(small):
 
 
 def test_a_result_without_its_link_table_says_so():
-    empty = pa.table({"edge_id": pa.array([], pa.string())})
+    empty = pa.table({"link_id": pa.array([], pa.string())})
     result = ScenarioResult(
         scenario=Scenario.remove_links("x", ["x"]),
         rerouted=empty,
@@ -210,8 +210,8 @@ def siouxfalls():
         capacity_constrained=True,
     )
     scenarios = [
-        Scenario.remove_links(f"lose_{edge_id}", [edge_id])
-        for edge_id in links["edge_id"].to_pylist()[:40]
+        Scenario.remove_links(f"lose_{link_id}", [link_id])
+        for link_id in links["link_id"].to_pylist()[:40]
     ]
     return network, base, scenarios
 

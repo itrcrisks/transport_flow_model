@@ -20,9 +20,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B", "A", "C", "A"],
-                "edge_to": ["B", "D", "C", "D", "D"],
-                "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+                "from_node": ["A", "B", "A", "C", "A"],
+                "to_node": ["B", "D", "C", "D", "D"],
+                "link_id": ["AB", "BD", "AC", "CD", "AD"],
                 "cost": [1.0, 1.0, 2.0, 2.0, 5.0],
                 "capacity": [6.0, 100.0, 100.0, 3.0, 4.0],
             }
@@ -37,7 +37,7 @@ def classed():
             {
                 "origin_id": ["A", "A", "C", "C"],
                 "destination_id": ["D", "D", "D", "D"],
-                "value": [9.0, 3.0, 2.0, 2.0],
+                "flow": [9.0, 3.0, 2.0, 2.0],
                 "purpose": ["work", "school", "work", "school"],
             }
         )
@@ -47,7 +47,7 @@ def classed():
 def _totals(classed):
     frame = classed.to_dataframe()
     return Demand(
-        frame.groupby(["origin_id", "destination_id"], as_index=False)["value"].sum()
+        frame.groupby(["origin_id", "destination_id"], as_index=False)["flow"].sum()
     )
 
 
@@ -69,8 +69,8 @@ def test_routes_totals_and_splits_results(network, classed):
     assert split.classes == ("purpose",)
     assert split.link_flows.equals(whole.link_flows)
     assert _sum(split.paths, "flow") == pytest.approx(_sum(whole.paths, "flow"))
-    assert _sum(split.unassigned, "value") == pytest.approx(
-        _sum(whole.unassigned, "value")
+    assert _sum(split.unassigned, "flow") == pytest.approx(
+        _sum(whole.unassigned, "flow")
     )
     assert split.paths.num_rows == 2 * whole.paths.num_rows
     # A -> D is 3/4 work: its paths and its remainder split 3:1.
@@ -78,7 +78,7 @@ def test_routes_totals_and_splits_results(network, classed):
     a = paths[paths.origin_id == "A"].groupby("purpose")["flow"].sum()
     assert a["work"] == pytest.approx(3 * a["school"])
     unassigned = split.unassigned.to_pandas().set_index(["origin_id", "purpose"])[
-        "value"
+        "flow"
     ]
     assert unassigned[("A", "work")] == pytest.approx(3 * unassigned[("A", "school")])
 
@@ -104,7 +104,7 @@ def test_disruption_results_split_the_same_way(network, classed):
     for a, b in zip(by_class.results, plain.results):
         for name, column in (
             ("rerouted", "flow"),
-            ("isolated", "value"),
+            ("isolated", "flow"),
             ("repriced", "flow"),
             ("losses", "rerouting_loss"),
         ):
@@ -133,4 +133,4 @@ def test_class_columns_are_checked(network, classed):
     with pytest.raises(ValueError, match="not in the demand"):
         assign(network, classed, classes=["mode"])
     with pytest.raises(ValueError, match="core columns"):
-        assign(network, classed, classes=["value"])
+        assign(network, classed, classes=["flow"])

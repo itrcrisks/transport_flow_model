@@ -435,9 +435,9 @@ def generate_radiation_od(
     network = Network.from_csv(
         network_csv_path,
         {
-            "from_id": "edge_from",
-            "to_id": "edge_to",
-            "id": "edge_id",
+            "from_id": "from_node",
+            "to_id": "to_node",
+            "id": "link_id",
             "length_m": "cost",
         },
     )
@@ -511,9 +511,9 @@ def build_failure_set(
     network = Network(
         pd.read_csv(network_csv_path),
         columns={
-            "from_id": "edge_from",
-            "to_id": "edge_to",
-            "id": "edge_id",
+            "from_id": "from_node",
+            "to_id": "to_node",
+            "id": "link_id",
             "flow_capacity": "capacity",
             "gcost_usd_per_ton": "cost",
         },
@@ -524,14 +524,14 @@ def build_failure_set(
                 {
                     "origin_id": [row.origin_id],
                     "destination_id": [row.destination_id],
-                    "value": [row.tons],
+                    "flow": [row.tons],
                 }
             )
         )
         allocation = assign(network, demand, include_paths=True, directed=True)
         od_flows = allocation.paths.to_pandas()
-        if not od_flows.empty and od_flows.loc[0, "edge_path"]:
-            return pd.DataFrame({"edge_id": [od_flows.loc[0, "edge_path"][0]]})
+        if not od_flows.empty and od_flows.loc[0, "link_path"]:
+            return pd.DataFrame({"link_id": [od_flows.loc[0, "link_path"][0]]})
 
     raise BenchmarkPreparationError(
         "Could not find a directed network path for any generated OD pair"

@@ -45,9 +45,9 @@ def test_method_options_hold_live_settings_and_provenance_plain_ones(siouxfalls)
 def test_li2026_preset_resolves_two_way_links():
     links = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
             "length_mile": [1.0],
             "initial_flow_speeds": [60.0],
             "min_flow_speeds": [20.0],
@@ -56,7 +56,7 @@ def test_li2026_preset_resolves_two_way_links():
         }
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["B"], "destination_id": ["A"], "value": [1.0]})
+        pd.DataFrame({"origin_id": ["B"], "destination_id": ["A"], "flow": [1.0]})
     )
     result = assign(Network(links), demand, "congestion", include_paths=True)
     assert result.method_options["directed"] is False
@@ -75,23 +75,23 @@ def test_disruption_follows_the_baselines_direction():
     # A <-> B only as one link A -> B, plus a long way round A -> C -> B.
     links = pd.DataFrame(
         {
-            "edge_from": ["A", "A", "C"],
-            "edge_to": ["B", "C", "B"],
-            "edge_id": ["AB", "AC", "CB"],
+            "from_node": ["A", "A", "C"],
+            "to_node": ["B", "C", "B"],
+            "link_id": ["AB", "AC", "CB"],
             "cost": [1.0, 2.0, 2.0],
         }
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["B"], "destination_id": ["A"], "value": [5.0]})
+        pd.DataFrame({"origin_id": ["B"], "destination_id": ["A"], "flow": [5.0]})
     )
     two_way = assign(Network(links), demand, include_paths=True, directed=False)
     assert two_way.method_options["directed"] is False
     lose_ab = [Scenario.remove_links("AB", ["AB"])]
     (result,) = disrupt(Network(links), lose_ab, two_way).results
     # Rerouted two-way, as assigned: B -> C -> A over CB and AC.
-    assert result.rerouted["edge_path"].to_pylist() == [["CB", "AC"]]
+    assert result.rerouted["link_path"].to_pylist() == [["CB", "AC"]]
     (one_way,) = disrupt(Network(links), lose_ab, two_way, directed=True).results
-    assert one_way.isolated["value"].to_pylist() == [5.0]
+    assert one_way.isolated["flow"].to_pylist() == [5.0]
     assert sweep(Network(links), lose_ab, two_way).summary[
         "rerouted_flow"
     ].to_pylist() == [5.0]

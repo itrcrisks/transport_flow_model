@@ -88,13 +88,13 @@ class AssignmentResult:
     - ``skims``: per OD pair, the flow-weighted mean ``cost`` over its
       assigned paths.
     - ``unassigned``: OD demand (``origin_id``, ``destination_id``,
-      ``value``) that could not be assigned, with a ``reason`` per row:
+      ``flow``) that could not be assigned, with a ``reason`` per row:
       ``no_path`` (unreachable even ignoring capacity), ``capacity`` (every
       path has a full link), ``tolerance`` (a remainder dropped by
       ``residual_tolerance`` or ``min_residual_flow``), ``max_rounds`` or
       ``stopped``. A pair can have one row per reason.
     - ``paths``: per-path detail (``origin_id``, ``destination_id``,
-      ``flow``, ``edge_path``, ``cost``), one row per OD pair and path;
+      ``flow``, ``link_path``, ``cost``), one row per OD pair and path;
       only populated when ``assign(..., include_paths=True)``.
     - ``rounds``: for capacity-constrained ``"sequential"`` assignment, one
       row per loading round (``round``, ``origins_searched``,
@@ -177,9 +177,9 @@ def link_flows_table(links: pa.Table, network_flows: pa.Table) -> pa.Table:
         Link table to attach flows to; any existing ``flow`` column is
         replaced.
     network_flows : pyarrow.Table
-        Per-link flows keyed by ``edge_id``; links not present get zero.
+        Per-link flows keyed by ``link_id``; links not present get zero.
     """
-    positions = pc.index_in(links["edge_id"], network_flows["edge_id"].combine_chunks())
+    positions = pc.index_in(links["link_id"], network_flows["link_id"].combine_chunks())
     flows = pc.fill_null(pc.take(network_flows["flow"], positions), 0)
     if "flow" in links.column_names:
         links = links.drop_columns(["flow"])
@@ -244,7 +244,7 @@ def reprice_paths(paths: pa.Table, link_flows: pa.Table) -> pa.Table:
         return paths
     priced = sum_link_attributes(
         paths.drop_columns(["cost"]),
-        link_flows.select(["edge_id", "congested_cost"]),
+        link_flows.select(["link_id", "congested_cost"]),
         ["congested_cost"],
     )
     cost = priced["congested_cost"]

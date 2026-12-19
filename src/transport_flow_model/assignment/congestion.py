@@ -125,9 +125,7 @@ def _assign_congestion(
     shares = _slice_shares(slices)
 
     od = demand.to_table()
-    pending = od.select(["origin_id", "destination_id", "value"]).rename_columns(
-        ["origin_id", "destination_id", "flow"]
-    )
+    pending = od.select(["origin_id", "destination_id", "flow"])
     if "flow" in links.column_names:
         flows = np.asarray(
             pc.fill_null(pc.cast(links["flow"], pa.float64()), 0.0).to_numpy(
@@ -245,7 +243,7 @@ def _assign_congestion(
             break
 
     link_flows = with_congested_costs(
-        link_flows_table(links, pa.table({"edge_id": links["edge_id"], "flow": flows})),
+        link_flows_table(links, pa.table({"link_id": links["link_id"], "flow": flows})),
         model,
         flows,
     )
@@ -354,7 +352,7 @@ def _merge_unassigned(tables: list[pa.Table], od: pa.Table) -> pa.Table:
         {
             "origin_id": grouped["origin_id"],
             "destination_id": grouped["destination_id"],
-            "value": grouped["flow_sum"],
+            "flow": grouped["flow_sum"],
             "reason": grouped["reason"],
         }
     )

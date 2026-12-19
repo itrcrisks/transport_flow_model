@@ -10,30 +10,30 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 #: Column of link positions (``list<int32>``, in network link order) that
-#: replaces ``edge_path`` (link ids) in path tables assigned with
+#: replaces ``link_path`` (link ids) in path tables assigned with
 #: ``path_ids="index"``. About a quarter the size of string ids, and cheap to
 #: split into one row per link (``pyarrow.compute.list_flatten``).
-INDEX_PATH = "edge_index_path"
+INDEX_PATH = "link_index_path"
 
 #: Path table columns that attribute sums may not replace.
 RESERVED_COLUMNS = (
     "origin_id",
     "destination_id",
     "flow",
-    "edge_path",
+    "link_path",
     INDEX_PATH,
     "cost",
 )
 
 
 def path_column(paths: pa.Table) -> str:
-    """The path column of ``paths``: ``edge_path`` (link ids) or
-    ``edge_index_path`` (link positions)."""
+    """The path column of ``paths``: ``link_path`` (link ids) or
+    ``link_index_path`` (link positions)."""
     if INDEX_PATH in paths.column_names:
         return INDEX_PATH
-    if "edge_path" in paths.column_names:
-        return "edge_path"
-    raise ValueError(f"path table has neither edge_path nor {INDEX_PATH}")
+    if "link_path" in paths.column_names:
+        return "link_path"
+    raise ValueError(f"path table has neither link_path nor {INDEX_PATH}")
 
 
 def path_columns(paths: pa.Table) -> list[str]:
@@ -57,7 +57,7 @@ def path_link_positions(
         if positions.size and positions.max() >= links.num_rows:
             raise ValueError(f"{INDEX_PATH} holds a position past the last link")
     else:
-        found = pc.index_in(flat, value_set=links["edge_id"].combine_chunks())
+        found = pc.index_in(flat, value_set=links["link_id"].combine_chunks())
         if found.null_count:
             unknown = pc.filter(flat, pc.is_null(found))[0].as_py()
             raise ValueError(
@@ -126,33 +126,33 @@ def pair_means(
 
 
 def paths_to_index(paths: pa.Table, links: pa.Table) -> pa.Table:
-    """``paths`` with ``edge_path`` (link ids) replaced by
-    ``edge_index_path`` (positions of the links in ``links``)."""
+    """``paths`` with ``link_path`` (link ids) replaced by
+    ``link_index_path`` (positions of the links in ``links``)."""
     if path_column(paths) == INDEX_PATH:
         return paths
-    edge_paths = paths["edge_path"].combine_chunks()
+    link_paths = paths["link_path"].combine_chunks()
     positions = pc.index_in(
-        pc.list_flatten(edge_paths), value_set=links["edge_id"].combine_chunks()
+        pc.list_flatten(link_paths), value_set=links["link_id"].combine_chunks()
     )
     if positions.null_count:
         raise ValueError("a path uses a link that is not in the link table")
     index = pa.ListArray.from_arrays(
-        _offsets(edge_paths), pc.cast(positions, pa.int32())
+        _offsets(link_paths), pc.cast(positions, pa.int32())
     )
-    column = paths.column_names.index("edge_path")
+    column = paths.column_names.index("link_path")
     return paths.set_column(column, INDEX_PATH, index)
 
 
 def paths_to_ids(paths: pa.Table, links: pa.Table) -> pa.Table:
-    """``paths`` with ``edge_index_path`` (link positions) replaced by
-    ``edge_path`` (the ids of those links in ``links``)."""
-    if path_column(paths) == "edge_path":
+    """``paths`` with ``link_index_path`` (link positions) replaced by
+    ``link_path`` (the ids of those links in ``links``)."""
+    if path_column(paths) == "link_path":
         return paths
     index = paths[INDEX_PATH].combine_chunks()
-    ids = links["edge_id"].combine_chunks().take(pc.list_flatten(index))
+    ids = links["link_id"].combine_chunks().take(pc.list_flatten(index))
     column = paths.column_names.index(INDEX_PATH)
     return paths.set_column(
-        column, "edge_path", pa.ListArray.from_arrays(_offsets(index), ids)
+        column, "link_path", pa.ListArray.from_arrays(_offsets(index), ids)
     )
 
 
@@ -176,11 +176,11 @@ def sum_link_attributes(
     Parameters
     ----------
     paths : pyarrow.Table
-        A path table with an ``edge_path`` column of link ids, or an
-        ``edge_index_path`` column of link positions, as
+        A path table with an ``link_path`` column of link ids, or an
+        ``link_index_path`` column of link positions, as
         ``AssignmentResult.paths`` or ``ScenarioResult.rerouted``.
     links : pyarrow.Table
-        The link table (``Network.to_table()``) holding ``edge_id`` and the
+        The link table (``Network.to_table()``) holding ``link_id`` and the
         attributes.
     attributes : sequence of str
         Link columns to sum, such as ``"time_min"`` or ``"length_km"``. Each
@@ -203,7 +203,7 @@ def sum_link_attributes(
     if not attributes:
         return paths
 
-    edge_ids = links["edge_id"]
+    link_ids = links["link_id"]
     positions, parents = path_link_positions(paths, links)
 
     for name in attributes:
@@ -216,8 +216,8 @@ def sum_link_attributes(
         changes = (overrides or {}).get(name)
         if changes:
             changed = pc.index_in(
-                pa.array(list(changes), type=edge_ids.type),
-                value_set=edge_ids.combine_chunks(),
+                pa.array(list(changes), type=link_ids.type),
+                value_set=link_ids.combine_chunks(),
             ).to_pylist()
             values = values.copy()
             for position, value in zip(changed, changes.values()):
@@ -241,8 +241,8 @@ class LinkPathIndex:
     failure affects, as :func:`~transport_flow_model.disrupt` does inside.
 
     >>> import pyarrow as pa
-    >>> links = pa.table({"edge_id": ["AB", "BC", "CD"]})
-    >>> paths = pa.table({"edge_path": [["AB", "BC"], ["BC", "CD"], ["CD"]]})
+    >>> links = pa.table({"link_id": ["AB", "BC", "CD"]})
+    >>> paths = pa.table({"link_path": [["AB", "BC"], ["BC", "CD"], ["CD"]]})
     >>> index = LinkPathIndex(paths, links)
     >>> index.rows(["BC"]).tolist()
     [0, 1]
@@ -251,7 +251,7 @@ class LinkPathIndex:
     """
 
     def __init__(self, paths: pa.Table, links: pa.Table):
-        self._edge_ids = links["edge_id"].combine_chunks()
+        self._link_ids = links["link_id"].combine_chunks()
         positions, parents = path_link_positions(paths, links)
         order = np.argsort(positions, kind="stable")
         self._rows = parents[order]
@@ -264,7 +264,7 @@ class LinkPathIndex:
         if len(link_ids) == 0:
             return np.zeros(0, dtype=np.int64)
         positions = pc.index_in(
-            pa.array(list(link_ids), type=self._edge_ids.type), value_set=self._edge_ids
+            pa.array(list(link_ids), type=self._link_ids.type), value_set=self._link_ids
         )
         found = [p for p in positions.to_pylist() if p is not None]
         if not found:
@@ -276,7 +276,7 @@ class LinkPathIndex:
         """For each of ``link_ids``, the path rows that use it (empty for an
         id not in the link table)."""
         positions = pc.index_in(
-            pa.array(list(link_ids), type=self._edge_ids.type), value_set=self._edge_ids
+            pa.array(list(link_ids), type=self._link_ids.type), value_set=self._link_ids
         ).to_pylist()
         return {
             link: (

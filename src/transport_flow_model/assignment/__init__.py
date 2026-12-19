@@ -107,7 +107,7 @@ __all__ = [
 
 #: A backend takes the network, the demand and ``include_paths``, plus its
 #: own options, and returns a dict of outputs. Its paths may name links by
-#: position (``edge_index_path``, as the built-in backends do) or by id;
+#: position (``link_index_path``, as the built-in backends do) or by id;
 #: :func:`assign` converts them to what the caller asked for.
 AssignmentBackend = Callable[..., dict]
 
@@ -155,8 +155,8 @@ def assign(
         ``"msa"`` this is the exact split of its averaged flows over the
         paths its passes used.
     path_ids : {"id", "index"}
-        How ``paths`` names links: ``"id"`` (default) as ``edge_path``,
-        lists of link ids; ``"index"`` as ``edge_index_path``, lists of link
+        How ``paths`` names links: ``"id"`` (default) as ``link_path``,
+        lists of link ids; ``"index"`` as ``link_index_path``, lists of link
         positions in network link order: about a quarter the size, and cheap
         to split into one row per link (see
         :class:`~transport_flow_model.LinkPathIndex`).
@@ -241,7 +241,7 @@ def assign(
         if output.get("paths") is not None:
             output["paths"] = split_by_class(output["paths"], shares, classes, ["flow"])
         output["unassigned"] = split_by_class(
-            output["unassigned"], shares, classes, ["value"]
+            output["unassigned"], shares, classes, ["flow"]
         )
     if output.get("paths") is not None:
         # Backends write link positions; ids are converted once, here.
@@ -305,7 +305,7 @@ def _background_flow(
                 "either as a column or as background=, not both"
             )
         previous = background.link_flows
-        positions = pc.index_in(table["edge_id"], previous["edge_id"].combine_chunks())
+        positions = pc.index_in(table["link_id"], previous["link_id"].combine_chunks())
         flows = pc.take(pc.cast(previous["flow"], pa.float64()), positions)
         return pc.fill_null(flows, 0.0).combine_chunks()
     if not columns:

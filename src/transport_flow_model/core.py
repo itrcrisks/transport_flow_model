@@ -177,8 +177,8 @@ class PreparedDisruption:
         """Evaluate many scenarios in parallel against the baseline paths.
 
         Each scenario is a mapping with ``failed`` (link ids to remove), and
-        optionally ``cost_edges`` and ``cost_values`` (new link costs) and
-        ``measure_edges`` and ``measure_values`` (one list per measure, new
+        optionally ``cost_links`` and ``cost_values`` (new link costs) and
+        ``measure_links`` and ``measure_values`` (one list per measure, new
         measure values). ``measures`` holds one value per link, in network
         link order, for each extra measure to report a loss in.
 
@@ -263,13 +263,13 @@ def allocate(
     raises, or Ctrl-C, stops the allocation after the round and is raised.
 
     Without ``include_paths``, ``od_flows`` keeps one row per OD pair and
-    path, with its flow and cost, but with empty ``edge_path`` lists: the
+    path, with its flow and cost, but with empty ``link_path`` lists: the
     path lists are often most of the output, and not needed for link flows
     or skims.
 
-    With ``index_paths``, ``od_flows`` has ``edge_index_path`` (lists of
+    With ``index_paths``, ``od_flows`` has ``link_index_path`` (lists of
     link positions in network link order, ``int32``) instead of
-    ``edge_path`` (lists of link ids).
+    ``link_path`` (lists of link ids).
 
     ``report`` holds ``rounds`` (the list of those dicts), and the flow
     unassigned because of the tolerances (``flow_below_tolerance``) or
@@ -298,7 +298,7 @@ def skim(
     """Least-cost travel time for each OD pair, in input order.
 
     ``od_pairs`` needs ``origin_id`` and ``destination_id`` columns; any
-    others (such as a demand ``value``) are ignored. Returns a table of
+    others (such as a demand ``flow``) are ignored. Returns a table of
     ``origin_id``, ``destination_id`` and ``cost``, with a null ``cost``
     where the destination cannot be reached.
 

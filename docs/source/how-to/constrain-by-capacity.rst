@@ -12,16 +12,16 @@ link capacity still available and reports residual demand in
 Shared links
 ------------
 
-The two OD pairs below both use edge ``BC`` on their least-cost path.
+The two OD pairs below both use link ``BC`` on their least-cost path.
 
 >>> import pandas as pd
 >>> from transport_flow_model import Network, Demand, assign
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "A", "C", "B"],
-...             "edge_to": ["B", "C", "C", "D", "D"],
-...             "edge_id": ["AB", "BC", "AC", "CD", "BD"],
+...             "from_node": ["A", "B", "A", "C", "B"],
+...             "to_node": ["B", "C", "C", "D", "D"],
+...             "link_id": ["AB", "BC", "AC", "CD", "BD"],
 ...             "cost": [1, 2, 5, 1, 10],
 ...             "capacity": [100, 100, 100, 100, 100],
 ...         }
@@ -32,17 +32,17 @@ The two OD pairs below both use edge ``BC`` on their least-cost path.
 ...         {
 ...             "origin_id": ["A", "B"],
 ...             "destination_id": ["C", "D"],
-...             "value": [10, 6],
+...             "flow": [10, 6],
 ...         }
 ...     )
 ... )
 >>> result = assign(network, demand, "sequential", include_paths=True)
 >>> [
-...     {**row, "edge_path": list(row["edge_path"])}
+...     {**row, "link_path": list(row["link_path"])}
 ...     for row in result.paths.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AB', 'BC'], 'cost': 3.0}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 6.0, 'edge_path': ['BC', 'CD'], 'cost': 3.0}]
->>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'link_path': ['AB', 'BC'], 'cost': 3.0}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 6.0, 'link_path': ['BC', 'CD'], 'cost': 3.0}]
+>>> result.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AB': 10.0, 'BC': 16.0, 'AC': 0.0, 'CD': 6.0, 'BD': 0.0}
 
 Fair bottleneck sharing
@@ -56,9 +56,9 @@ receives ``5`` and leaves ``5`` unassigned.
 >>> bottleneck_network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "C"],
-...             "edge_to": ["C", "C", "D"],
-...             "edge_id": ["AC", "BC", "CD"],
+...             "from_node": ["A", "B", "C"],
+...             "to_node": ["C", "C", "D"],
+...             "link_id": ["AC", "BC", "CD"],
 ...             "cost": [1, 1, 1],
 ...             "capacity": [100, 100, 10],
 ...         }
@@ -69,7 +69,7 @@ receives ``5`` and leaves ``5`` unassigned.
 ...         {
 ...             "origin_id": ["A", "B"],
 ...             "destination_id": ["D", "D"],
-...             "value": [10, 10],
+...             "flow": [10, 10],
 ...         }
 ...     )
 ... )
@@ -81,17 +81,17 @@ receives ``5`` and leaves ``5`` unassigned.
 ...     include_paths=True,
 ... )
 >>> [
-...     {**row, "edge_path": list(row["edge_path"])}
+...     {**row, "link_path": list(row["link_path"])}
 ...     for row in constrained.paths.to_pandas()
 ...     .sort_values(["origin_id", "destination_id"])
 ...     .to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'D', 'flow': 5.0, 'edge_path': ['AC', 'CD'], 'cost': 2.0}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 5.0, 'edge_path': ['BC', 'CD'], 'cost': 2.0}]
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 5.0, 'link_path': ['AC', 'CD'], 'cost': 2.0}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 5.0, 'link_path': ['BC', 'CD'], 'cost': 2.0}]
 >>> constrained.unassigned.to_pandas().sort_values(
 ...     ["origin_id", "destination_id"]
 ... ).to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'D', 'value': 5.0, 'reason': 'capacity'}, {'origin_id': 'B', 'destination_id': 'D', 'value': 5.0, 'reason': 'capacity'}]
->>> constrained.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 5.0, 'reason': 'capacity'}, {'origin_id': 'B', 'destination_id': 'D', 'flow': 5.0, 'reason': 'capacity'}]
+>>> constrained.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AC': 5.0, 'BC': 5.0, 'CD': 10.0}
 
 Each unassigned row says why: ``capacity`` here, as a path exists but its
@@ -118,9 +118,9 @@ flows then come back in three columns: ``background_flow``,
 >>> loaded_network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A"],
-...             "edge_to": ["B"],
-...             "edge_id": ["AB"],
+...             "from_node": ["A"],
+...             "to_node": ["B"],
+...             "link_id": ["AB"],
 ...             "cost": [1],
 ...             "capacity": [10],
 ...             "flow": [8],
@@ -132,14 +132,14 @@ flows then come back in three columns: ``background_flow``,
 ...         {
 ...             "origin_id": ["A"],
 ...             "destination_id": ["B"],
-...             "value": [2],
+...             "flow": [2],
 ...         }
 ...     )
 ... )
 >>> loaded = assign(
 ...     loaded_network, extra_demand, "sequential", capacity_constrained=True
 ... )
->>> loaded.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+>>> loaded.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AB': 10.0}
 >>> loaded.link_flows.select(["background_flow", "assigned_flow", "flow"]).to_pylist()
 [{'background_flow': 8.0, 'assigned_flow': 2.0, 'flow': 10.0}]
@@ -208,9 +208,9 @@ dearer as they fill, so later rounds spread onto other routes, and with
 >>> roads = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "A"],
-...             "edge_to": ["B", "B"],
-...             "edge_id": ["fast", "slow"],
+...             "from_node": ["A", "A"],
+...             "to_node": ["B", "B"],
+...             "link_id": ["fast", "slow"],
 ...             "cost": [1.0, 1.8],
 ...             "capacity": [4.0, 100.0],
 ...             "alpha": [1.0, 0.0],
@@ -219,7 +219,7 @@ dearer as they fill, so later rounds spread onto other routes, and with
 ...     )
 ... )
 >>> trips = Demand.from_dataframe(
-...     pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [8.0]})
+...     pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [8.0]})
 ... )
 >>> priced = GeneralisedCost.from_network(roads, BPR.from_network(roads))
 >>> sliced = assign(
@@ -230,7 +230,7 @@ dearer as they fill, so later rounds spread onto other routes, and with
 ...     capacity_constrained=False,
 ...     slices=[0.25] * 4,
 ... )
->>> sliced.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+>>> sliced.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'fast': 4.0, 'slow': 4.0}
 
 Each quarter of the trips goes all-or-nothing at the costs the quarters

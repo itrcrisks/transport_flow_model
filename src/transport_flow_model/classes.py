@@ -20,7 +20,7 @@ SHARE = "share"
 def check_classes(columns: Sequence[str], classes: Sequence[str]) -> None:
     """Raise :class:`ValueError` unless every class column is present and
     none is a core demand column."""
-    reserved = {"origin_id", "destination_id", "value", "flow", SHARE}
+    reserved = {"origin_id", "destination_id", "flow", SHARE}
     clash = [name for name in classes if name in reserved]
     if clash:
         raise ValueError(f"class columns cannot be core columns: {clash}")
@@ -30,7 +30,7 @@ def check_classes(columns: Sequence[str], classes: Sequence[str]) -> None:
 
 
 def class_shares(
-    table: pa.Table, classes: Sequence[str], value: str = "value"
+    table: pa.Table, classes: Sequence[str], value: str = "flow"
 ) -> pa.Table:
     """Each OD pair's share of ``value`` in each class.
 
@@ -52,10 +52,10 @@ def class_shares(
 def pair_totals(table: pa.Table, classes: Sequence[str]) -> pa.Table:
     """Demand summed over classes: one row per OD pair, in order of first
     appearance, with any columns other than the classes dropped."""
-    frame = table.select([*KEYS, "value"]).to_pandas()
-    totals = frame.groupby(KEYS, sort=False)["value"].sum().reset_index()
+    frame = table.select([*KEYS, "flow"]).to_pandas()
+    totals = frame.groupby(KEYS, sort=False)["flow"].sum().reset_index()
     return pa.Table.from_pandas(
-        totals, schema=table.select([*KEYS, "value"]).schema, preserve_index=False
+        totals, schema=table.select([*KEYS, "flow"]).schema, preserve_index=False
     )
 
 

@@ -11,10 +11,10 @@ import pyarrow as pa
 
 #: Per-path table (``AssignmentResult.paths``, ``ScenarioResult.rerouted``,
 #: ``repriced``). With ``path_ids="index"`` the path column is
-#: ``edge_index_path`` instead of ``edge_path``.
-PATH_COLUMNS = ("origin_id", "destination_id", "flow", "edge_path", "cost")
+#: ``link_index_path`` instead of ``link_path``.
+PATH_COLUMNS = ("origin_id", "destination_id", "flow", "link_path", "cost")
 #: Demand that could not be assigned or rerouted, with why.
-UNASSIGNED_COLUMNS = ("origin_id", "destination_id", "value", "reason")
+UNASSIGNED_COLUMNS = ("origin_id", "destination_id", "flow", "reason")
 #: Per-OD least cost (``AssignmentResult.skims``).
 SKIM_COLUMNS = ("origin_id", "destination_id", "cost")
 #: Per-OD rerouting losses (``ScenarioResult.losses``).

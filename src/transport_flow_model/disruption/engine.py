@@ -33,7 +33,7 @@ from transport_flow_model.paths import (
     paths_to_index,
     sum_link_attributes,
 )
-from transport_flow_model.schemas import LOSS_COLUMNS
+from transport_flow_model.schemas import LOSS_COLUMNS, UNASSIGNED_COLUMNS
 
 
 @dataclass
@@ -91,9 +91,9 @@ def _run_engine(
     )
     details = None
     if detail:
-        edge_ids = links["edge_id"]
+        link_ids = links["link_id"]
         details = [
-            _result_from_tables(scenario, core_scenario, tables, links, edge_ids)
+            _result_from_tables(scenario, core_scenario, tables, links, link_ids)
             for scenario, core_scenario, tables in zip(
                 scenarios, core_scenarios, result["details"]
             )
@@ -106,13 +106,13 @@ def _result_from_tables(
     core_scenario: Mapping[str, Any],
     tables: Mapping[str, Any],
     links: pa.Table,
-    edge_ids: Any,
+    link_ids: Any,
 ) -> ScenarioResult:
     """A scenario's tables from the engine, in the package's result schemas."""
     loss_columns = ("flow", "initial_cost", "disrupted_cost", "rerouting_loss")
     changes = pa.table(
         {
-            "edge_id": edge_ids.take(pa.array(tables["link_positions"], pa.int64())),
+            "link_id": link_ids.take(pa.array(tables["link_positions"], pa.int64())),
             "flow_change": pa.array(tables["link_flow_changes"], pa.float64()),
         }
     )
@@ -121,11 +121,7 @@ def _result_from_tables(
         rerouted=as_float64(
             tables["rerouted_flows"].select(path_columns(tables["rerouted_flows"]))
         ),
-        isolated=as_float64(
-            tables["isolated_od"].select(
-                ["origin_id", "destination_id", "flow", "reason"]
-            )
-        ).rename_columns(["origin_id", "destination_id", "value", "reason"]),
+        isolated=as_float64(tables["isolated_od"].select(list(UNASSIGNED_COLUMNS))),
         losses=as_float64(
             tables["losses"].select(list(LOSS_COLUMNS)), columns=loss_columns
         ),
@@ -142,11 +138,11 @@ def _scenario_link_flows(
 ) -> pa.Table:
     """The scenario's link table: changed costs, and the baseline flow plus
     the flow changes."""
-    edge_ids = links["edge_id"].combine_chunks()
+    link_ids = links["link_id"].combine_chunks()
     table = links
-    if core_scenario["cost_edges"]:
+    if core_scenario["cost_links"]:
         positions = pc.index_in(
-            pa.array(core_scenario["cost_edges"], edge_ids.type), value_set=edge_ids
+            pa.array(core_scenario["cost_links"], link_ids.type), value_set=link_ids
         ).to_pylist()
         costs = _base_costs(links).copy()
         for position, value in zip(positions, core_scenario["cost_values"]):
@@ -163,7 +159,7 @@ def _scenario_link_flows(
         dtype="float64",
     ).copy()
     if changes.num_rows:
-        positions = np.asarray(pc.index_in(changes["edge_id"], value_set=edge_ids))
+        positions = np.asarray(pc.index_in(changes["link_id"], value_set=link_ids))
         flows[positions] += changes["flow_change"].to_numpy()
     return table.set_column(
         table.column_names.index("flow"),
@@ -177,11 +173,11 @@ def _attribute_overrides(
 ) -> dict[str, dict[Any, float]]:
     """A sweep scenario's measure changes, as link id to value per measure."""
     return {
-        name: dict(zip(edges, values))
-        for name, edges, values in zip(
-            measures, core_scenario["measure_edges"], core_scenario["measure_values"]
+        name: dict(zip(links, values))
+        for name, links, values in zip(
+            measures, core_scenario["measure_links"], core_scenario["measure_values"]
         )
-        if edges
+        if links
     }
 
 
@@ -204,20 +200,20 @@ def _sweep_scenario(
         scenario, deltas=tuple(d for d in scenario.deltas if d.attribute == "cost")
     )
     removed, new_costs = _resolve_changes(cost_only, links)
-    edge_ids = links["edge_id"]
-    measure_edges, measure_new = [], []
+    link_ids = links["link_id"]
+    measure_links, measure_new = [], []
     for name, base_values in zip(measures, measure_values):
         deltas = [d for d in scenario.deltas if d.attribute == name]
         ids, values = [], []
         if deltas:
             try:
-                delta_ids = pa.array([d.link_id for d in deltas], type=edge_ids.type)
+                delta_ids = pa.array([d.link_id for d in deltas], type=link_ids.type)
             except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError, ValueError) as error:
                 raise ValueError(
                     f"Scenario {scenario.id!r}: link ids must match the network "
-                    f"edge_id type ({edge_ids.type})"
+                    f"link_id type ({link_ids.type})"
                 ) from error
-            positions = pc.index_in(delta_ids, edge_ids).to_pylist()
+            positions = pc.index_in(delta_ids, link_ids).to_pylist()
             for delta, position in zip(deltas, positions):
                 if position is None:
                     continue
@@ -227,13 +223,13 @@ def _sweep_scenario(
                     if delta.value is not None
                     else float(base_values[position]) * float(delta.scale)
                 )
-        measure_edges.append(ids)
+        measure_links.append(ids)
         measure_new.append(values)
     return {
         "failed": removed,
-        "cost_edges": _edge_ids_at(links, new_costs),
+        "cost_links": _link_ids_at(links, new_costs),
         "cost_values": [new_costs[position] for position in sorted(new_costs)],
-        "measure_edges": measure_edges,
+        "measure_links": measure_links,
         "measure_values": measure_new,
     }
 
@@ -273,7 +269,7 @@ def _split_result(
     demand class, in proportion to each pair's baseline class shares."""
     changes = {
         "rerouted": split_by_class(result.rerouted, shares, classes, ["flow"]),
-        "isolated": split_by_class(result.isolated, shares, classes, ["value"]),
+        "isolated": split_by_class(result.isolated, shares, classes, ["flow"]),
         "losses": split_by_class(
             result.losses, shares, classes, ["flow", "rerouting_loss"]
         ),
@@ -328,15 +324,15 @@ def _resolve_changes(
     deltas = [delta for delta in scenario.deltas if delta.is_cost_change]
     if not deltas:
         return removed, {}
-    edge_ids = links["edge_id"]
+    link_ids = links["link_id"]
     try:
-        ids = pa.array([delta.link_id for delta in deltas], type=edge_ids.type)
+        ids = pa.array([delta.link_id for delta in deltas], type=link_ids.type)
     except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError, ValueError) as error:
         raise ValueError(
             f"Scenario {scenario.id!r}: link ids must match the network "
-            f"edge_id type ({edge_ids.type})"
+            f"link_id type ({link_ids.type})"
         ) from error
-    positions = pc.index_in(ids, edge_ids).to_pylist()
+    positions = pc.index_in(ids, link_ids).to_pylist()
     base_costs = _base_costs(links)
     new_costs: dict[int, float] = {}
     for delta, position in zip(deltas, positions):
@@ -372,8 +368,8 @@ def _with_costs(links: pa.Table, new_costs: Mapping[int, float]) -> pa.Table:
     return links.append_column("cost", column)
 
 
-def _edge_ids_at(links: pa.Table, positions: Iterable[int]) -> list[Any]:
-    return links["edge_id"].take(pa.array(sorted(positions), pa.int64())).to_pylist()
+def _link_ids_at(links: pa.Table, positions: Iterable[int]) -> list[Any]:
+    return links["link_id"].take(pa.array(sorted(positions), pa.int64())).to_pylist()
 
 
 def _links_with_base_flow(network: Network, base: AssignmentResult) -> pa.Table:
@@ -383,12 +379,12 @@ def _links_with_base_flow(network: Network, base: AssignmentResult) -> pa.Table:
     links = network.to_table()
     if "background_flow" in links.column_names:
         links = links.drop_columns(["background_flow"])
-    links = link_flows_table(links, base.link_flows.select(["edge_id", "flow"]))
+    links = link_flows_table(links, base.link_flows.select(["link_id", "flow"]))
     if "congested_cost" in base.link_flows.column_names:
         # A congested baseline was priced at its congested link costs:
         # reroute at those, held fixed.
         positions = pc.index_in(
-            links["edge_id"], base.link_flows["edge_id"].combine_chunks()
+            links["link_id"], base.link_flows["link_id"].combine_chunks()
         )
         congested = pc.take(base.link_flows["congested_cost"], positions)
         base_cost = (
@@ -428,7 +424,7 @@ def _reroute_changed(on_cost_change: str) -> bool:
     return on_cost_change == "reroute"
 
 
-def _affects_flow(edge_ids: pa.Array, flows: Any, removed: list[Any]) -> bool:
+def _affects_flow(link_ids: pa.Array, flows: Any, removed: list[Any]) -> bool:
     """Whether any removed link carries baseline flow.
 
     Takes the link columns rather than the table so a scenario loop does not
@@ -436,6 +432,6 @@ def _affects_flow(edge_ids: pa.Array, flows: Any, removed: list[Any]) -> bool:
     """
     if not removed:
         return False
-    mask = pc.is_in(edge_ids, value_set=pa.array(removed, type=edge_ids.type))
+    mask = pc.is_in(link_ids, value_set=pa.array(removed, type=link_ids.type))
     affected = pc.sum(pc.filter(flows, mask)).as_py()
     return bool(affected and affected > 0)

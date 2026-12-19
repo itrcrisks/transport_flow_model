@@ -60,8 +60,8 @@ impl PyPreparedNetwork {
     /// raised by `progress`, stops the allocation after the current round
     /// and is raised here. Without `include_paths`, `od_flows` has empty
     /// path lists. With `index_paths`, paths are written as
-    /// `edge_index_path`, lists of link positions in network order, instead
-    /// of `edge_path` lists of link ids.
+    /// `link_index_path`, lists of link positions in network order, instead
+    /// of `link_path` lists of link ids.
     #[pyo3(signature = (
         od,
         capacity_constrained,
@@ -154,7 +154,7 @@ impl PyPreparedNetwork {
                     // Link flows are already summed; the per-pair path lists
                     // are often the bulk of the output.
                     for flow in &mut output.od_flows {
-                        flow.edge_path = Vec::new();
+                        flow.link_path = Vec::new();
                     }
                 }
                 network.index_paths = index_paths;
@@ -429,14 +429,14 @@ fn sweep_scenario_from_py(
         Some(ids) => decode(&ids)?.into_iter().flatten().collect(),
         None => Vec::new(),
     };
-    let cost_changes = pairs(get("cost_edges")?, get("cost_values")?)?;
+    let cost_changes = pairs(get("cost_links")?, get("cost_values")?)?;
     let mut measure_changes = vec![Vec::new(); n_measures];
-    if let (Some(edges), Some(values)) = (get("measure_edges")?, get("measure_values")?) {
+    if let (Some(edges), Some(values)) = (get("measure_links")?, get("measure_values")?) {
         let edges: Vec<Bound<'_, PyAny>> = edges.extract()?;
         let values: Vec<Bound<'_, PyAny>> = values.extract()?;
         if edges.len() != n_measures || values.len() != n_measures {
             return Err(PyValueError::new_err(
-                "measure_edges and measure_values need one list per measure",
+                "measure_links and measure_values need one list per measure",
             ));
         }
         for (index, (edges, values)) in edges.into_iter().zip(values).enumerate() {

@@ -32,6 +32,7 @@ from transport_flow_model.paths import (
     INDEX_PATH,
     merge_paths,
 )
+from transport_flow_model.schemas import UNASSIGNED_COLUMNS
 
 
 class _MSAIterate(NamedTuple):
@@ -177,11 +178,7 @@ class _MSAContext:
             if "flow" in self.links.column_names
             else self.links
         )
-        self.od = (
-            demand.to_table()
-            .select(["origin_id", "destination_id", "value"])
-            .rename_columns(["origin_id", "destination_id", "flow"])
-        )
+        self.od = demand.to_table().select(["origin_id", "destination_id", "flow"])
         self.cost_model = as_cost_model(
             cost_model or BPR.from_network(network, distance_cost=distance_cost)
         )
@@ -221,10 +218,8 @@ class _MSAContext:
             self.paths.add(result["od_flows"])
         if self.unassigned is None:
             self.unassigned = as_float64(
-                result["unassigned_od"].select(
-                    ["origin_id", "destination_id", "flow", "reason"]
-                )
-            ).rename_columns(["origin_id", "destination_id", "value", "reason"])
+                result["unassigned_od"].select(list(UNASSIGNED_COLUMNS))
+            )
         flows = link_flows_table(self.links, result["network_flows"])
         return flows["flow"].to_numpy(zero_copy_only=False).astype("float64")
 
@@ -445,7 +440,7 @@ def _assign_msa(
             context.links,
             pa.table(
                 {
-                    "edge_id": context.links["edge_id"],
+                    "link_id": context.links["link_id"],
                     "flow": pa.array(flows, type=pa.float64()),
                 }
             ),

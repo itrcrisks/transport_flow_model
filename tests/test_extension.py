@@ -17,9 +17,9 @@ def _scenario(prepared, failed):
 def test_extension_allocate():
     network = pd.DataFrame(
         {
-            "edge_from": [0, 0, 2],
-            "edge_to": [1, 2, 1],
-            "edge_id": [0, 1, 2],
+            "from_node": [0, 0, 2],
+            "to_node": [1, 2, 1],
+            "link_id": [0, 1, 2],
             "cost": [10.0, 3.0, 5.0],
             "capacity": [100.0, 100.0, 100.0],
         }
@@ -36,17 +36,17 @@ def test_extension_allocate():
     od_flows = result["od_flows"].to_pandas()
     network_flows = result["network_flows"].to_pandas()
 
-    assert list(od_flows.loc[0, "edge_path"]) == [1, 2]
+    assert list(od_flows.loc[0, "link_path"]) == [1, 2]
     assert od_flows.loc[0, "cost"] == 8.0
-    assert network_flows.set_index("edge_id").loc[1, "flow"] == 7.0
+    assert network_flows.set_index("link_id").loc[1, "flow"] == 7.0
 
 
 def test_extension_disrupt():
     network = pd.DataFrame(
         {
-            "edge_from": [0, 1, 0],
-            "edge_to": [1, 2, 2],
-            "edge_id": [0, 1, 2],
+            "from_node": [0, 1, 0],
+            "to_node": [1, 2, 2],
+            "link_id": [0, 1, 2],
             "cost": [1.0, 1.0, 5.0],
             "capacity": [100.0, 100.0, 100.0],
         }
@@ -56,7 +56,7 @@ def test_extension_disrupt():
             "origin_id": [0],
             "destination_id": [2],
             "flow": [10.0],
-            "edge_path": [[0, 1]],
+            "link_path": [[0, 1]],
             "cost": [2.0],
         }
     )
@@ -65,7 +65,7 @@ def test_extension_disrupt():
     rerouted_flows = result["rerouted_flows"].to_pandas()
     losses = result["losses"].to_pandas()
 
-    assert list(rerouted_flows.loc[0, "edge_path"]) == [2]
+    assert list(rerouted_flows.loc[0, "link_path"]) == [2]
     assert rerouted_flows.loc[0, "cost"] == 5.0
     assert losses.loc[0, "rerouting_loss"] == 30.0
 
@@ -73,9 +73,9 @@ def test_extension_disrupt():
 def test_extension_allocate_string_ids():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "A", "C"],
-            "edge_to": ["B", "C", "B"],
-            "edge_id": ["AB", "AC", "CB"],
+            "from_node": ["A", "A", "C"],
+            "to_node": ["B", "C", "B"],
+            "link_id": ["AB", "AC", "CB"],
             "cost": [10.0, 3.0, 5.0],
             "capacity": [100.0, 100.0, 100.0],
         }
@@ -94,17 +94,17 @@ def test_extension_allocate_string_ids():
 
     assert od_flows.loc[0, "origin_id"] == "A"
     assert od_flows.loc[0, "destination_id"] == "B"
-    assert list(od_flows.loc[0, "edge_path"]) == ["AC", "CB"]
+    assert list(od_flows.loc[0, "link_path"]) == ["AC", "CB"]
     assert od_flows.loc[0, "cost"] == 8.0
-    assert network_flows.set_index("edge_id").loc["AC", "flow"] == 7.0
+    assert network_flows.set_index("link_id").loc["AC", "flow"] == 7.0
 
 
 def test_extension_disrupt_string_failed_edges():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "A"],
-            "edge_to": ["B", "C", "C"],
-            "edge_id": ["AB", "BC", "AC"],
+            "from_node": ["A", "B", "A"],
+            "to_node": ["B", "C", "C"],
+            "link_id": ["AB", "BC", "AC"],
             "cost": [1.0, 1.0, 5.0],
             "capacity": [100.0, 100.0, 100.0],
         }
@@ -114,7 +114,7 @@ def test_extension_disrupt_string_failed_edges():
             "origin_id": ["A"],
             "destination_id": ["C"],
             "flow": [10.0],
-            "edge_path": [["AB", "BC"]],
+            "link_path": [["AB", "BC"]],
             "cost": [2.0],
         }
     )
@@ -123,7 +123,7 @@ def test_extension_disrupt_string_failed_edges():
     rerouted_flows = result["rerouted_flows"].to_pandas()
     losses = result["losses"].to_pandas()
 
-    assert list(rerouted_flows.loc[0, "edge_path"]) == ["AC"]
+    assert list(rerouted_flows.loc[0, "link_path"]) == ["AC"]
     assert rerouted_flows.loc[0, "cost"] == 5.0
     assert losses.loc[0, "rerouting_loss"] == 30.0
 
@@ -131,9 +131,9 @@ def test_extension_disrupt_string_failed_edges():
 def test_extension_allocate_unsigned_integer_ids():
     network = pa.table(
         {
-            "edge_from": pa.array([10, 10, 12], type=pa.uint32()),
-            "edge_to": pa.array([11, 12, 11], type=pa.uint32()),
-            "edge_id": pa.array([100, 101, 102], type=pa.uint32()),
+            "from_node": pa.array([10, 10, 12], type=pa.uint32()),
+            "to_node": pa.array([11, 12, 11], type=pa.uint32()),
+            "link_id": pa.array([100, 101, 102], type=pa.uint32()),
             "cost": pa.array([10.0, 3.0, 5.0]),
             "capacity": pa.array([100.0, 100.0, 100.0]),
         }
@@ -151,29 +151,29 @@ def test_extension_allocate_unsigned_integer_ids():
 
     assert od_flows.loc[0, "origin_id"] == 10
     assert od_flows.loc[0, "destination_id"] == 11
-    assert list(od_flows.loc[0, "edge_path"]) == [101, 102]
+    assert list(od_flows.loc[0, "link_path"]) == [101, 102]
 
 
 def test_extension_rejects_duplicate_edge_ids():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "AB"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "AB"],
         }
     )
     od = pd.DataFrame({"origin_id": ["A"], "destination_id": ["C"], "flow": [1.0]})
 
-    with pytest.raises(ValueError, match="duplicate edge_id"):
+    with pytest.raises(ValueError, match="duplicate link_id"):
         core.allocate(network, od)
 
 
 def test_extension_rejects_null_ids():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", None],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "BC"],
+            "from_node": ["A", None],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "BC"],
         }
     )
     od = pd.DataFrame({"origin_id": ["A"], "destination_id": ["C"], "flow": [1.0]})
@@ -185,9 +185,9 @@ def test_extension_rejects_null_ids():
 def test_extension_rejects_mismatched_id_types():
     network = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
         }
     )
     od = pd.DataFrame({"origin_id": [1], "destination_id": [2], "flow": [1.0]})
@@ -199,9 +199,9 @@ def test_extension_rejects_mismatched_id_types():
 def test_extension_rejects_unknown_edge_path_ids():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "BC"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "BC"],
         }
     )
     od_flows = pd.DataFrame(
@@ -209,21 +209,21 @@ def test_extension_rejects_unknown_edge_path_ids():
             "origin_id": ["A"],
             "destination_id": ["C"],
             "flow": [1.0],
-            "edge_path": [["AB", "missing"]],
+            "link_path": [["AB", "missing"]],
             "cost": [2.0],
         }
     )
 
-    with pytest.raises(ValueError, match="unknown edge_id"):
+    with pytest.raises(ValueError, match="unknown link_id"):
         core.prepare_disruption(network, od_flows)
 
 
 def test_prepared_network_reports_shape():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "BC"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "BC"],
         }
     )
     prepared = core.prepare(network)
@@ -235,9 +235,9 @@ def test_prepared_network_reports_shape():
 def test_prepared_network_matches_free_functions():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "C", "B", "B"],
-            "edge_to": ["C", "B", "D", "D"],
-            "edge_id": ["XX", "YY", "ZZ", "AA"],
+            "from_node": ["A", "C", "B", "B"],
+            "to_node": ["C", "B", "D", "D"],
+            "link_id": ["XX", "YY", "ZZ", "AA"],
             "capacity": [100, 100, 50, 100],
             "cost": [20, 10, 5, 50],
         }
@@ -275,9 +275,9 @@ def test_prepared_network_does_not_leak_unknown_demand_ids():
     """
     network = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
         }
     )
     unknown = pd.DataFrame({"origin_id": ["A"], "destination_id": ["Z"], "flow": [1.0]})
@@ -301,16 +301,16 @@ def test_prepared_network_does_not_leak_unknown_demand_ids():
 def test_prepared_network_rejects_the_same_bad_input_as_allocate():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "AB"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "AB"],
         }
     )
-    with pytest.raises(ValueError, match="duplicate edge_id"):
+    with pytest.raises(ValueError, match="duplicate link_id"):
         core.prepare(network)
 
     prepared = core.prepare(
-        pd.DataFrame({"edge_from": ["A"], "edge_to": ["B"], "edge_id": ["AB"]})
+        pd.DataFrame({"from_node": ["A"], "to_node": ["B"], "link_id": ["AB"]})
     )
     with pytest.raises(ValueError, match="origin_id id type"):
         prepared.allocate(
@@ -325,9 +325,9 @@ def test_skim_gives_least_costs_and_nulls():
     and 1 cannot reach 0."""
     network = pd.DataFrame(
         {
-            "edge_from": [0, 2, 1, 3],
-            "edge_to": [2, 1, 3, 1],
-            "edge_id": [0, 1, 2, 3],
+            "from_node": [0, 2, 1, 3],
+            "to_node": [2, 1, 3, 1],
+            "link_id": [0, 1, 2, 3],
             "cost": [20.0, 10.0, 5.0, 50.0],
         }
     )
@@ -347,9 +347,9 @@ def test_skim_builds_one_tree_per_origin():
     """Repeated origins are answered from the same tree, in input order."""
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "BC"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "BC"],
             "cost": [1.0, 2.0],
         }
     )
@@ -366,14 +366,14 @@ def test_skim_ignores_extra_columns():
     """A demand table can be passed straight in."""
     network = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
             "cost": [7.0],
         }
     )
     demand = pd.DataFrame(
-        {"origin_id": ["A"], "destination_id": ["B"], "value": [123.0]}
+        {"origin_id": ["A"], "destination_id": ["B"], "flow": [123.0]}
     )
     assert core.skim(network, demand)["cost"].to_pylist() == [7.0]
 
@@ -381,9 +381,9 @@ def test_skim_ignores_extra_columns():
 def test_skim_undirected_uses_links_both_ways():
     network = pd.DataFrame(
         {
-            "edge_from": ["A"],
-            "edge_to": ["B"],
-            "edge_id": ["AB"],
+            "from_node": ["A"],
+            "to_node": ["B"],
+            "link_id": ["AB"],
             "cost": [7.0],
         }
     )
@@ -396,9 +396,9 @@ def test_prepared_disruption_is_reusable_across_scenarios():
     """Each scenario is independent of the ones before it."""
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "A"],
-            "edge_to": ["B", "C", "C"],
-            "edge_id": ["AB", "BC", "AC"],
+            "from_node": ["A", "B", "A"],
+            "to_node": ["B", "C", "C"],
+            "link_id": ["AB", "BC", "AC"],
             "cost": [1.0, 1.0, 5.0],
             "capacity": [100.0, 100.0, 100.0],
         }
@@ -408,7 +408,7 @@ def test_prepared_disruption_is_reusable_across_scenarios():
             "origin_id": ["A"],
             "destination_id": ["C"],
             "flow": [10.0],
-            "edge_path": [["AB", "BC"]],
+            "link_path": [["AB", "BC"]],
             "cost": [2.0],
         }
     )
@@ -421,15 +421,15 @@ def test_prepared_disruption_is_reusable_across_scenarios():
 
     # AB gone, so the flow reroutes onto the direct link at cost 5.
     assert first["rerouted_flows"]["cost"].to_pylist() == [5.0]
-    assert first["rerouted_flows"]["edge_path"].to_pylist() == [["AC"]]
+    assert first["rerouted_flows"]["link_path"].to_pylist() == [["AC"]]
 
 
 def test_prepared_disruption_rejects_unknown_edge_path_ids():
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "C"],
-            "edge_id": ["AB", "BC"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "C"],
+            "link_id": ["AB", "BC"],
         }
     )
     od_flows = pd.DataFrame(
@@ -437,11 +437,11 @@ def test_prepared_disruption_rejects_unknown_edge_path_ids():
             "origin_id": ["A"],
             "destination_id": ["C"],
             "flow": [1.0],
-            "edge_path": [["AB", "missing"]],
+            "link_path": [["AB", "missing"]],
             "cost": [2.0],
         }
     )
-    with pytest.raises(ValueError, match="unknown edge_id"):
+    with pytest.raises(ValueError, match="unknown link_id"):
         core.prepare_disruption(network, od_flows)
 
 
@@ -449,9 +449,9 @@ def _fan_out_network():
     """One origin, three destinations, each reachable by a cheap and a dear link."""
     return pd.DataFrame(
         {
-            "edge_from": ["O", "O", "O", "O", "O"],
-            "edge_to": ["A", "A", "B", "C", "C"],
-            "edge_id": ["OA", "OA2", "OB", "OC", "OC2"],
+            "from_node": ["O", "O", "O", "O", "O"],
+            "to_node": ["A", "A", "B", "C", "C"],
+            "link_id": ["OA", "OA2", "OB", "OC", "OC2"],
             "cost": [1.0, 5.0, 1.0, 1.0, 5.0],
             "capacity": [100.0] * 5,
         }
@@ -464,7 +464,7 @@ def _fan_out_paths():
             "origin_id": ["O", "O", "O"],
             "destination_id": ["A", "B", "C"],
             "flow": [10.0, 10.0, 10.0],
-            "edge_path": [["OA"], ["OB"], ["OC"]],
+            "link_path": [["OA"], ["OB"], ["OC"]],
             "cost": [1.0, 1.0, 1.0],
         }
     )
@@ -481,16 +481,16 @@ def test_affected_flows_keep_path_table_row_order():
     # reorder the output.
     rerouted = _scenario(prepared, ["OC", "OA"])["rerouted_flows"]
     assert rerouted["destination_id"].to_pylist() == ["A", "C"]
-    assert rerouted["edge_path"].to_pylist() == [["OA2"], ["OC2"]]
+    assert rerouted["link_path"].to_pylist() == [["OA2"], ["OC2"]]
 
 
 def test_path_using_two_failed_links_is_affected_once():
     """A path reachable from two failed links must not be counted twice."""
     network = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "A"],
-            "edge_to": ["B", "C", "C"],
-            "edge_id": ["AB", "BC", "AC"],
+            "from_node": ["A", "B", "A"],
+            "to_node": ["B", "C", "C"],
+            "link_id": ["AB", "BC", "AC"],
             "cost": [1.0, 1.0, 5.0],
             "capacity": [100.0, 100.0, 100.0],
         }
@@ -500,7 +500,7 @@ def test_path_using_two_failed_links_is_affected_once():
             "origin_id": ["A"],
             "destination_id": ["C"],
             "flow": [10.0],
-            "edge_path": [["AB", "BC"]],
+            "link_path": [["AB", "BC"]],
             "cost": [2.0],
         }
     )
@@ -526,9 +526,9 @@ def _two_route_links():
     """A->C direct at cost 5, or via B at 1 + 1; the via-B route wins."""
     return pa.table(
         {
-            "edge_from": ["A", "A", "B"],
-            "edge_to": ["C", "B", "C"],
-            "edge_id": ["AC", "AB", "BC"],
+            "from_node": ["A", "A", "B"],
+            "to_node": ["C", "B", "C"],
+            "link_id": ["AC", "AB", "BC"],
             "cost": [5.0, 1.0, 1.0],
         }
     )
@@ -548,13 +548,13 @@ def test_set_costs_then_allocate_matches_a_table_carrying_those_costs():
 
     prepared = core.prepare(links)
     baseline = prepared.allocate(od)
-    assert baseline["od_flows"]["edge_path"].to_pylist() == [["AB", "BC"]]
+    assert baseline["od_flows"]["link_path"].to_pylist() == [["AB", "BC"]]
 
     prepared.set_costs(dearer_via_b)
     rerouted = prepared.allocate(od)
 
     # the direct link now wins, and the answer is the re-parsed one exactly
-    assert rerouted["od_flows"]["edge_path"].to_pylist() == [["AC"]]
+    assert rerouted["od_flows"]["link_path"].to_pylist() == [["AC"]]
     assert rerouted == core.allocate(_with_costs(links, dearer_via_b), od)
 
 
@@ -635,6 +635,6 @@ def test_set_costs_does_not_reach_back_into_the_link_table():
 
     assert links["cost"].to_pylist() == [5.0, 1.0, 1.0]
     # a later free-function call on the same table still sees the old costs
-    assert core.allocate(links, od)["od_flows"]["edge_path"].to_pylist() == [
+    assert core.allocate(links, od)["od_flows"]["link_path"].to_pylist() == [
         ["AB", "BC"]
     ]

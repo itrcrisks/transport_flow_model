@@ -29,13 +29,13 @@ def test_siouxfalls_network(siouxfalls):
     network = siouxfalls.network.to_dataframe()
     assert list(network.columns) == list(NETWORK_COLUMNS)
     assert len(network) == 76
-    assert network["edge_from"].dtype == "int64"
-    assert network["edge_to"].dtype == "int64"
-    assert network["edge_id"].is_unique
+    assert network["from_node"].dtype == "int64"
+    assert network["to_node"].dtype == "int64"
+    assert network["link_id"].is_unique
     # first link: 1 -> 2, capacity 25900.20064, free-flow time 6, BPR 0.15/4
     first = network.iloc[0]
-    assert first["edge_from"] == 1
-    assert first["edge_to"] == 2
+    assert first["from_node"] == 1
+    assert first["to_node"] == 2
     assert first["capacity"] == pytest.approx(25900.20064)
     assert first["cost"] == 6
     assert first["alpha"] == pytest.approx(0.15)
@@ -61,7 +61,7 @@ def test_siouxfalls_keep_zero_flows(siouxfalls_paths):
 
 def test_siouxfalls_best_known_flows(siouxfalls_paths):
     flows = read_tntp_flows(siouxfalls_paths["flow"])
-    assert list(flows.columns) == ["edge_from", "edge_to", "flow", "cost"]
+    assert list(flows.columns) == ["from_node", "to_node", "flow", "cost"]
     assert len(flows) == 76
     # published equilibrium costs satisfy the BPR function of the net file
     assert flows.loc[0, "flow"] == pytest.approx(4494.6576464564205)
@@ -122,10 +122,10 @@ def test_first_thru_node_splits_centroids(centroid_instance):
     network = instance.network.to_dataframe()
     # links out of zones keep their tail id; links into zones are remapped so
     # no path can pass through a centroid
-    assert set(network["edge_from"]) == {1, 2, 3, 4}
-    assert set(network["edge_to"]) == {3, 4, 1 + 4, 2 + 4}
+    assert set(network["from_node"]) == {1, 2, 3, 4}
+    assert set(network["to_node"]) == {3, 4, 1 + 4, 2 + 4}
     # remapped centroid heads have no outgoing links
-    assert not set(network["edge_to"]) & set(network["edge_from"]) & {5, 6}
+    assert not set(network["to_node"]) & set(network["from_node"]) & {5, 6}
 
 
 def test_first_thru_node_remaps_destinations(centroid_instance):
@@ -140,10 +140,10 @@ def test_first_thru_node_allocation_avoids_centroids(centroid_instance):
     result = assign(instance.network, Demand.from_tntp(instance), include_paths=True)
     assert result.unassigned.num_rows == 0
     network = instance.network.to_dataframe()
-    edge_nodes = network.set_index("edge_id")[["edge_from", "edge_to"]]
+    edge_nodes = network.set_index("link_id")[["from_node", "to_node"]]
     for row in result.paths.to_pandas().itertuples(index=False):
         interior = [
-            edge_nodes.loc[edge_id, "edge_from"] for edge_id in row.edge_path[1:]
+            edge_nodes.loc[link_id, "from_node"] for link_id in row.link_path[1:]
         ]
         assert all(node >= instance.first_thru_node for node in interior)
 
@@ -154,7 +154,7 @@ def test_split_centroids_can_be_disabled(tmp_path):
     instance = read_tntp(net, split_centroids=False)
     assert instance.centroid_offset is None
     network = instance.network.to_dataframe()
-    assert set(network["edge_to"]) == {1, 2, 3, 4}
+    assert set(network["to_node"]) == {1, 2, 3, 4}
 
 
 def test_read_tntp_without_trips(siouxfalls_paths):
