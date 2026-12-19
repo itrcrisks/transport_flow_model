@@ -57,7 +57,7 @@ from transport_flow_model.classes import (
     split_by_class,
 )
 from transport_flow_model.convergence import ConvergenceWarning
-from transport_flow_model.cost_models import LegacyGB, LinkCostModel, as_cost_model
+from transport_flow_model.cost_models import Li2026GB, LinkCostModel, as_cost_model
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
@@ -467,7 +467,7 @@ def _assign_congestion(
     Link costs come from ``cost_model``, a
     :class:`~transport_flow_model.LinkCostModel` (or a
     :class:`~transport_flow_model.CostFunction`) evaluated at the flows
-    loaded so far. The default is :class:`~transport_flow_model.LegacyGB`
+    loaded so far. The default is :class:`~transport_flow_model.Li2026GB`
     for ``vehicle_type``, which needs the legacy speed (mph) and length
     (miles) link fields.
 
@@ -485,7 +485,7 @@ def _assign_congestion(
     model = as_cost_model(
         cost_model
         if cost_model is not None
-        else LegacyGB.from_table(links, vehicle_type=vehicle_type)
+        else Li2026GB.from_table(links, vehicle_type=vehicle_type)
     )
     od = demand.to_table()
     origin_ids = od["origin_id"].to_pylist()

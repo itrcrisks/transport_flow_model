@@ -1,4 +1,4 @@
-"""Link cost models: GeneralisedCost, LegacyGB and CostFunction adapters."""
+"""Link cost models: GeneralisedCost, Li2026GB and CostFunction adapters."""
 
 import numpy as np
 import pandas as pd
@@ -8,7 +8,7 @@ from transport_flow_model import (
     BPR,
     Demand,
     GeneralisedCost,
-    LegacyGB,
+    Li2026GB,
     LinkCostModel,
     Network,
     SpeedFlow,
@@ -152,7 +152,7 @@ def test_legacy_gb_reproduces_the_published_formula():
             "combined_label": ["A_single"],
         }
     )
-    model = LegacyGB.from_network(Network(links))
+    model = Li2026GB.from_network(Network(links))
     daily = np.array([24 * 1400.0])  # 400 vehicles/hour above the breakpoint
     speed_mph = 60.0 - 0.05 * 400.0
     hours = 10.0 / speed_mph
@@ -163,7 +163,7 @@ def test_legacy_gb_reproduces_the_published_formula():
     assert model.time(daily)[0] == pytest.approx(hours)
     assert model.cost(daily)[0] == pytest.approx(expected)
     with pytest.raises(ValueError, match="vehicle_type"):
-        LegacyGB.from_network(Network(links), vehicle_type="tram")
+        Li2026GB.from_network(Network(links), vehicle_type="tram")
 
 
 def test_methods_take_a_generalised_cost():

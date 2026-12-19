@@ -18,7 +18,7 @@ links that congest, priced by a value of time, plus a cost per unit length
 and a fixed charge per link; links that do not congest keep a fixed cost. It
 is itself a ``CostFunction``, so ``"msa"`` takes it unchanged.
 
-:class:`LegacyGB` reproduces the costs of Li et al. (2026), the Great
+:class:`Li2026GB` reproduces the costs of Li et al. (2026), the Great
 Britain road model: speeds by road class falling with flow above a
 breakpoint, priced with GB values of time and fuel and vehicle operating
 costs.
@@ -295,7 +295,7 @@ LEGACY_SPEED_REDUCTION: Mapping[str, float] = {
 LEGACY_MILE_TO_KM = 1.60934
 LEGACY_FUEL_PRICE_GBP_PER_LITRE = 1.4
 LEGACY_COST_EPSILON = 1.0e-6
-#: Columns :class:`LegacyGB` reads from the link table.
+#: Columns :class:`Li2026GB` reads from the link table.
 LEGACY_COLUMNS = (
     "length_mile",
     "initial_flow_speeds",
@@ -306,7 +306,7 @@ LEGACY_COLUMNS = (
 
 
 @dataclass(frozen=True)
-class LegacyGB:
+class Li2026GB:
     """The road link costs of Li et al. (2026), Great Britain.
 
     Speed in mph falls linearly, by a rate set by road class
@@ -337,7 +337,7 @@ class LegacyGB:
             raise ValueError(f"vehicle_type must be one of: {supported}")
 
     @classmethod
-    def from_network(cls, network: Network, *, vehicle_type: str = "car") -> LegacyGB:
+    def from_network(cls, network: Network, *, vehicle_type: str = "car") -> Li2026GB:
         """Read the legacy road attributes from a network's links."""
         if vehicle_type not in LEGACY_VALUE_OF_TIME:
             supported = ", ".join(LEGACY_VALUE_OF_TIME)
@@ -345,7 +345,7 @@ class LegacyGB:
         return cls.from_table(network.to_table(), vehicle_type=vehicle_type)
 
     @classmethod
-    def from_table(cls, links: pa.Table, *, vehicle_type: str = "car") -> LegacyGB:
+    def from_table(cls, links: pa.Table, *, vehicle_type: str = "car") -> Li2026GB:
         """Read the legacy road attributes from a link table."""
         missing = sorted(set(LEGACY_COLUMNS) - set(links.column_names))
         if missing:

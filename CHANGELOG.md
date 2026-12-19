@@ -19,9 +19,9 @@ the versioning policy in the documentation).
   curve (`BPR`, `Conical`, `SpeedFlow`) on links that congest, plus cost per
   km and fixed charges, with fixed costs on links that do not congest and an
   explicit `period_hours` (it is also a `CostFunction`, so `"msa"` takes
-  it); `LegacyGB`, the Li et al. (2026) Great Britain road costs; and
+  it); `Li2026GB`, the Li et al. (2026) Great Britain road costs; and
   `as_cost_model` for any `CostFunction`. `"congestion"` takes
-  `cost_model=`, defaulting to `LegacyGB` for `vehicle_type` as before.
+  `cost_model=`, defaulting to `Li2026GB` for `vehicle_type` as before.
   `SpeedFlow.from_table(..., missing_curves="flat")` leaves links without a
   curve, for networks where only some links congest.
 

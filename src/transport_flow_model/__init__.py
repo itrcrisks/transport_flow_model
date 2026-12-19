@@ -11,7 +11,7 @@ from .constraints import (
     scale_to_aggregate,
 )
 from .convergence import ConvergenceWarning, link_costs, relative_gap
-from .cost_models import GeneralisedCost, LegacyGB, LinkCostModel, as_cost_model
+from .cost_models import GeneralisedCost, Li2026GB, LinkCostModel, as_cost_model
 from .costs import BPR, Conical, SpeedFlow, beckmann_objective
 from .demand import Demand, PruneReport
 from .disruption import (
@@ -44,7 +44,7 @@ __all__ = [
     "Demand",
     "DisruptionResults",
     "GeneralisedCost",
-    "LegacyGB",
+    "Li2026GB",
     "LinkCostModel",
     "LinkDelta",
     "LinkPathIndex",
