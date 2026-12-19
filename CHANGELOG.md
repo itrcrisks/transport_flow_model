@@ -13,6 +13,18 @@ the versioning policy in the documentation).
 
 ### Added
 
+- Link cost models (`transport_flow_model.cost_models`): `LinkCostModel`,
+  the interface congestion-responsive methods call (`cost(flows)`,
+  `time(flows)`); `GeneralisedCost`, a value of time times a travel-time
+  curve (`BPR`, `Conical`, `SpeedFlow`) on links that congest, plus cost per
+  km and fixed charges, with fixed costs on links that do not congest and an
+  explicit `period_hours` (it is also a `CostFunction`, so `"msa"` takes
+  it); `LegacyGB`, the Li et al. (2026) Great Britain road costs; and
+  `as_cost_model` for any `CostFunction`. `"congestion"` takes
+  `cost_model=`, defaulting to `LegacyGB` for `vehicle_type` as before.
+  `SpeedFlow.from_table(..., missing_curves="flat")` leaves links without a
+  curve, for networks where only some links congest.
+
 - Demand classes: `assign(..., classes=["purpose", ...])` routes each OD pair
   on its total over the named demand columns and returns `paths` and
   `unassigned` split by class, in proportion to each pair's demand in each

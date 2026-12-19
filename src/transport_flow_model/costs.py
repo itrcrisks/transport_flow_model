@@ -488,6 +488,7 @@ class SpeedFlow:
         *,
         curve_column: str = "link_type",
         min_speed: float = 5.0,
+        missing_curves: str = "error",
     ) -> SpeedFlow:
         """Build from a tidy curve table and a network's link attributes.
 
@@ -502,12 +503,23 @@ class SpeedFlow:
         TNTP road-class code). ``length`` and ``lanes`` are read from the
         network's own attributes of those names.
 
+        With ``missing_curves="flat"``, links whose ``curve_column`` value
+        is null or matches no curve get a flat placeholder curve (constant
+        speed 1) instead of an error, and missing ``length`` or ``lanes``
+        count as 1. Use it where only some links congest, with
+        :class:`~transport_flow_model.GeneralisedCost` saying which.
+
         Raises
         ------
         ValueError
             If a link's ``curve_column`` value does not match any
-            ``curve_id`` in ``curves`` — the error names every missing id.
+            ``curve_id`` in ``curves`` — the error names every missing id —
+            unless ``missing_curves="flat"``.
         """
+        if missing_curves not in ("error", "flat"):
+            raise ValueError(
+                f'missing_curves must be "error" or "flat", got {missing_curves!r}'
+            )
         table = _curves_table(curves)
         required = {"curve_id", "flow_per_lane", "speed"}
         missing_columns = required - set(table.column_names)
@@ -536,6 +548,18 @@ class SpeedFlow:
             {curve_id for curve_id in curve_ids if curve_id not in breakpoints},
             key=repr,
         )
+        placeholder = None
+        if missing_ids and missing_curves == "flat":
+            placeholder = object()
+            breakpoints[placeholder] = [(0.0, 1.0), (1.0, 1.0)]
+            curve_ids = [
+                curve_id if curve_id in breakpoints else placeholder
+                for curve_id in curve_ids
+            ]
+            uncurved = np.array([curve_id is placeholder for curve_id in curve_ids])
+            length = np.where(uncurved & ~np.isfinite(length), 1.0, length)
+            lanes = np.where(uncurved & ~(lanes >= 1), 1.0, lanes)
+            missing_ids = []
         if missing_ids:
             raise ValueError(
                 f"Curve table has no curve id(s) {missing_ids!r} referenced "
