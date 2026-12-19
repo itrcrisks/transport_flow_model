@@ -13,6 +13,12 @@ the versioning policy in the documentation).
 
 ### Added
 
+- Congested baselines for disruption. `"congestion"` and `"msa"` results
+  carry `congested_cost` and `congested_time` in `link_flows`, the cost
+  model at the final flows, and `"congestion"` prices its paths at those
+  costs. `disrupt` and `sweep` reroute from such a baseline at its congested
+  costs, held fixed, with scenario cost changes on top.
+
 - Link cost models (`transport_flow_model.cost_models`): `LinkCostModel`,
   the interface congestion-responsive methods call (`cost(flows)`,
   `time(flows)`); `GeneralisedCost`, a value of time times a travel-time
@@ -128,6 +134,11 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- `disrupt` and `sweep` default `capacity_constrained` to how the baseline
+  read capacity: the baseline's own `capacity_constrained` option when it was
+  assigned with one, never a hard limit for `"msa"`, and otherwise a hard
+  limit as before. A baseline assigned with `capacity_constrained=False` is
+  now rerouted without hard limits unless asked.
 - **Result tables are always `float64`.** Path, rerouted, repriced and loss
   tables, unassigned and isolated demand, skims and link flows carry `flow`,
   `cost` and `value` as `float64` whatever the values. They used to be cast

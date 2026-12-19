@@ -726,8 +726,14 @@ def _assign_congestion(
             "flow": pa.array(cumulative_flows, type=pa.float64()),
         }
     )
+    link_flows = with_congested_costs(
+        link_flows_table(links, final_network_flows), model, cumulative_flows
+    )
+    # Price every path at the final congested costs, as the link flows are,
+    # so a disruption from this baseline compares like with like.
+    paths = reprice_paths(paths, link_flows)
     return {
-        "link_flows": link_flows_table(links, final_network_flows),
+        "link_flows": link_flows,
         "skims": skims,
         "unassigned": unassigned,
         "paths": paths if include_paths else None,
@@ -1016,14 +1022,18 @@ def _assign_msa(
     flows = iterate.flows
     assert context.unassigned is not None  # set by the first all-or-nothing pass
     return {
-        "link_flows": link_flows_table(
-            context.links,
-            pa.table(
-                {
-                    "edge_id": context.links["edge_id"],
-                    "flow": pa.array(flows, type=pa.float64()),
-                }
+        "link_flows": with_congested_costs(
+            link_flows_table(
+                context.links,
+                pa.table(
+                    {
+                        "edge_id": context.links["edge_id"],
+                        "flow": pa.array(flows, type=pa.float64()),
+                    }
+                ),
             ),
+            as_cost_model(context.cost_function),
+            flows,
         ),
         "skims": context.skims(context.cost_function.travel_time(flows)),
         "unassigned": context.unassigned,
@@ -1111,6 +1121,48 @@ def as_float64(
                 table.column_names.index(name), name, pc.cast(column, pa.float64())
             )
     return table
+
+
+#: Link columns of a congested result: the cost model at the final flows.
+CONGESTED_COLUMNS = ("congested_cost", "congested_time")
+
+
+def with_congested_costs(
+    link_flows: pa.Table, model: LinkCostModel, flows: Any
+) -> pa.Table:
+    """``link_flows`` with ``congested_cost`` and ``congested_time``: the
+    cost model's link cost and travel time at ``flows``.
+
+    A result that carries them is priced at congested costs, and
+    :func:`~transport_flow_model.disrupt` reroutes from it at those costs.
+    """
+    flows = np.asarray(flows, dtype="float64")
+    for name, values in (
+        ("congested_cost", model.cost(flows)),
+        ("congested_time", model.time(flows)),
+    ):
+        column = pa.array(np.asarray(values, dtype="float64"), type=pa.float64())
+        if name in link_flows.column_names:
+            link_flows = link_flows.set_column(
+                link_flows.column_names.index(name), name, column
+            )
+        else:
+            link_flows = link_flows.append_column(name, column)
+    return link_flows
+
+
+def reprice_paths(paths: pa.Table, link_flows: pa.Table) -> pa.Table:
+    """``paths`` with ``cost`` the sum of ``congested_cost`` along each path."""
+    if paths.num_rows == 0:
+        return paths
+    priced = sum_link_attributes(
+        paths.drop_columns(["cost"]),
+        link_flows.select(["edge_id", "congested_cost"]),
+        ["congested_cost"],
+    )
+    cost = priced["congested_cost"]
+    priced = priced.drop_columns(["congested_cost"])
+    return priced.add_column(paths.column_names.index("cost"), "cost", cost)
 
 
 def _skims_from_paths(paths: pa.Table) -> pa.Table:

@@ -275,4 +275,19 @@ example a bus diversion that takes longer:
 and per-pair loss tables, and the links whose flow changed
 (``swept.details[scenario_id]``).
 
+Congested baselines
+-------------------
+
+A baseline from a method that responds to congestion (``"congestion"`` or
+``"msa"``) records the link costs at its final flows as ``congested_cost``
+in its link flows, and prices its paths at them. Rerouting from it uses
+those costs, held fixed: a detour onto a road that was busy in the baseline
+pays the busy road's cost, although the rerouted trips do not themselves
+add to it. Scenario cost changes apply on top.
+
+Rerouting also reads ``capacity`` the way the baseline did, unless
+``capacity_constrained`` says otherwise: as a hard limit if the baseline was
+assigned with ``capacity_constrained=True`` (or without saying, as before),
+and never for ``"msa"``, where capacity only shapes the cost curve.
+
 Comparing scenarios is the subject of :doc:`../explanation/criticality-and-losses`.
