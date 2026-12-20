@@ -28,6 +28,7 @@ from .disruption import (
     SweepResult,
     disrupt,
     sweep,
+    sweep_iter,
 )
 from .network import Network
 from .paths import LinkPathIndex, paths_to_ids, paths_to_index, sum_link_attributes
@@ -84,4 +85,5 @@ __all__ = [
     "scale_to_aggregate",
     "sum_link_attributes",
     "sweep",
+    "sweep_iter",
 ]

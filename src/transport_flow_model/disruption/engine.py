@@ -46,10 +46,56 @@ class _EngineRun:
     details: list[ScenarioResult] | None
 
 
-def _run_engine(
+@dataclass
+class _Engine:
+    """The Rust disruption engine prepared for one baseline: the links,
+    baseline paths, measures and settings are parsed once, and :meth:`run`
+    evaluates any list of scenarios against them (in parallel)."""
+
+    links: pa.Table
+    prepared: core.PreparedDisruption
+    measures: Sequence[str]
+    measure_values: list[np.ndarray]
+    settings: dict[str, Any]
+    detail: str | None
+    base_flow: np.ndarray
+
+    def run(self, scenarios: Sequence[Scenario]) -> _EngineRun:
+        core_scenarios = [
+            _sweep_scenario(scenario, self.links, self.measures, self.measure_values)
+            for scenario in scenarios
+        ]
+        result = self.prepared.sweep(
+            core_scenarios,
+            measures=self.measure_values,
+            detail=self.detail is not None,
+            detail_paths=self.detail == "full",
+            **self.settings,
+        )
+        details = None
+        if self.detail is not None:
+            link_ids = self.links["link_id"]
+            details = [
+                _result_from_tables(
+                    scenario,
+                    core_scenario,
+                    tables,
+                    self.links,
+                    link_ids,
+                    self.base_flow,
+                    measures=self.measures,
+                    paths=self.detail == "full",
+                )
+                for scenario, core_scenario, tables in zip(
+                    scenarios, core_scenarios, result["details"]
+                )
+            ]
+        return _EngineRun(self.links, core_scenarios, result["summary"], details)
+
+
+def _prepare_engine(
     links: pa.Table,
     base_paths: pa.Table,
-    scenarios: Sequence[Scenario],
     *,
     measures: Sequence[str],
     capacity_constrained: bool,
@@ -58,10 +104,10 @@ def _run_engine(
     skip_unaffected: bool,
     detail: str | None,
     threads: int | None,
-) -> _EngineRun:
-    """Evaluate ``scenarios`` in parallel in the Rust engine, the one place
-    fixed-cost rerouting is computed (for both :func:`disrupt` and
-    :func:`sweep`)."""
+) -> _Engine:
+    """The Rust engine for ``base_paths`` on ``links``: the one place
+    fixed-cost rerouting is computed (for :func:`disrupt`, :func:`sweep`
+    and :func:`sweep_iter`)."""
     if "cost" in measures:
         raise ValueError(
             "cost is not a measure: its loss is already reported as rerouting_loss"
@@ -78,42 +124,32 @@ def _run_engine(
         )
         for name in measures
     ]
-    core_scenarios = [
-        _sweep_scenario(scenario, links, measures, measure_values)
-        for scenario in scenarios
-    ]
-    prepared = core.prepare_disruption(links, base_paths)
-    result = prepared.sweep(
-        core_scenarios,
-        measures=measure_values,
-        capacity_constrained=capacity_constrained,
-        directed=directed,
-        reroute_changed=reroute_changed,
-        skip_unaffected=skip_unaffected,
-        detail=detail is not None,
-        detail_paths=detail == "full",
-        threads=threads,
+    return _Engine(
+        links=links,
+        prepared=core.prepare_disruption(links, base_paths),
+        measures=tuple(measures),
+        measure_values=measure_values,
+        settings={
+            "capacity_constrained": capacity_constrained,
+            "directed": directed,
+            "reroute_changed": reroute_changed,
+            "skip_unaffected": skip_unaffected,
+            "threads": threads,
+        },
+        detail=detail,
+        base_flow=_base_flows(links),
     )
-    details = None
-    if detail is not None:
-        link_ids = links["link_id"]
-        base_flow = _base_flows(links)
-        details = [
-            _result_from_tables(
-                scenario,
-                core_scenario,
-                tables,
-                links,
-                link_ids,
-                base_flow,
-                measures=measures,
-                paths=detail == "full",
-            )
-            for scenario, core_scenario, tables in zip(
-                scenarios, core_scenarios, result["details"]
-            )
-        ]
-    return _EngineRun(links, core_scenarios, result["summary"], details)
+
+
+def _run_engine(
+    links: pa.Table,
+    base_paths: pa.Table,
+    scenarios: Sequence[Scenario],
+    **options: Any,
+) -> _EngineRun:
+    """Evaluate ``scenarios`` in one run of the engine (see
+    :func:`_prepare_engine` for ``options``)."""
+    return _prepare_engine(links, base_paths, **options).run(scenarios)
 
 
 def _result_from_tables(

@@ -88,6 +88,10 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `sweep_iter(...)`: `sweep` one scenario at a time, yielding each
+  summary row and `ScenarioResult` in input order. Scenarios run in
+  parallel chunks (`chunk_size`), so a detailed run holds one chunk in
+  memory rather than every scenario's tables.
 - `sweep(..., detail="pairs")`: per-pair tables only (`losses`,
   `isolated`), without the path tables: much smaller and quicker than full
   detail. With `measures`, `losses` gains `<measure>_initial`,

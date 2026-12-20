@@ -16,6 +16,7 @@ from transport_flow_model import (
     datasets,
     disrupt,
     sweep,
+    sweep_iter,
 )
 
 SUMMARY_COLUMNS = ("rerouted_flow", "isolated_flow", "rerouting_loss", "repriced_flow")
@@ -290,3 +291,39 @@ def test_pairs_detail_reports_measures_per_pair(small):
         sweep(network, SCENARIOS, base, measures=["cost"])
     with pytest.raises(ValueError, match="path_attributes"):
         sweep(network, SCENARIOS, base, detail="pairs", path_attributes=["minutes"])
+
+
+@pytest.mark.parametrize("chunk_size", [1, 2, 100])
+@pytest.mark.parametrize("detail", [True, "pairs"])
+def test_sweep_iter_matches_sweep(small, chunk_size, detail):
+    network, base = small
+    whole = sweep(network, SCENARIOS, base, measures=["minutes"], detail=detail)
+    streamed = list(
+        sweep_iter(
+            network,
+            SCENARIOS,
+            base,
+            measures=["minutes"],
+            detail=detail,
+            chunk_size=chunk_size,
+        )
+    )
+    assert [row["scenario_id"] for row, _ in streamed] == [s.id for s in SCENARIOS]
+    assert pa.Table.from_pylist([row for row, _ in streamed]).equals(whole.summary)
+    for row, result in streamed:
+        expected = whole.details[row["scenario_id"]]
+        assert result.losses.equals(expected.losses)
+        assert result.isolated.equals(expected.isolated)
+        if detail is True:
+            assert result.rerouted.equals(expected.rerouted)
+            assert result.link_flow_changes.equals(expected.link_flow_changes)
+
+
+def test_sweep_iter_checks_arguments_when_called(small):
+    network, base = small
+    with pytest.raises(ValueError, match="sweep_iter needs detail"):
+        sweep_iter(network, SCENARIOS, base, detail=False)
+    with pytest.raises(ValueError, match="chunk_size"):
+        sweep_iter(network, SCENARIOS, base, chunk_size=0)
+    with pytest.raises(ValueError, match="measures"):
+        sweep_iter(network, SCENARIOS, base, measures=["missing"])

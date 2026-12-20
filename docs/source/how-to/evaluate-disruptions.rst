@@ -288,6 +288,22 @@ per-pair loss tables and the links whose flow changed. Its whole link table,
 ``link_flows``, is built only when read, so a detailed sweep of many
 scenarios stays small.
 
+``detail="pairs"`` returns the per-pair tables only, ``losses`` and
+``isolated``, without the rerouted and repriced paths: about twice as quick
+as full detail, and much smaller. With ``measures``, ``losses`` then has
+each pair's mean per trip before and after (``minutes_initial``,
+``minutes_disrupted``) and the change summed over its trips
+(``minutes_loss``), which is what a per-pair impact analysis needs.
+
+For a detailed run over many scenarios, :func:`~transport_flow_model.sweep_iter`
+yields each scenario's summary row and result in turn, evaluating them in
+parallel chunks, so only one chunk is held in memory at a time:
+
+.. code-block:: python
+
+    for row, result in tfm.sweep_iter(network, scenarios, base, detail="pairs"):
+        write(row["scenario_id"], result.losses)  # then let it go
+
 Congested baselines
 -------------------
 
