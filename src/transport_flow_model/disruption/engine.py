@@ -105,6 +105,7 @@ def _prepare_engine(
     detail: str | None,
     threads: int | None,
     tie_seed: int | None = None,
+    affected_baseline: bool = False,
 ) -> _Engine:
     """The Rust engine for ``base_paths`` on ``links``: the one place
     fixed-cost rerouting is computed (for :func:`disrupt`, :func:`sweep`
@@ -137,6 +138,7 @@ def _prepare_engine(
             "skip_unaffected": skip_unaffected,
             "threads": threads,
             "tie_seed": tie_seed,
+            "affected_baseline": affected_baseline,
         },
         detail=detail,
         base_flow=_base_flows(links),
@@ -529,6 +531,15 @@ def _directed(base: AssignmentResult, requested: bool | None) -> bool:
     if requested is not None:
         return bool(requested)
     return bool(base.method_options.get("directed", True))
+
+
+def _affected_baseline(loss_baseline: str) -> bool:
+    """Whether losses compare against only the affected baseline paths."""
+    if loss_baseline not in ("pair", "affected"):
+        raise ValueError(
+            f'loss_baseline must be "pair" or "affected", got {loss_baseline!r}'
+        )
+    return loss_baseline == "affected"
 
 
 def _tie_seed(base: AssignmentResult, requested: int | None) -> int | None:

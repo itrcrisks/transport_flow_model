@@ -29,7 +29,8 @@ class ScenarioResult:
       ``destination_id``, ``flow``, ``reason``).
     - ``losses``: per OD pair with rerouted or repriced flow: that ``flow``,
       ``initial_cost`` (the pair's mean baseline cost per trip, weighted by
-      flow over all its baseline paths), ``disrupted_cost`` (the flow-weighted
+      flow over all its baseline paths, or with ``loss_baseline="affected"``
+      over only those rerouted or repriced), ``disrupted_cost`` (the flow-weighted
       mean cost per trip of its rerouted and repriced paths) and
       ``rerouting_loss``, ``flow * (disrupted_cost - initial_cost)``: the
       extra cost summed over those trips.
@@ -68,6 +69,20 @@ class ScenarioResult:
         default=None, repr=False, compare=False
     )
     _base_flow: np.ndarray | None = field(default=None, repr=False, compare=False)
+
+    def isolated_by_pair(self) -> pa.Table:
+        """``isolated`` summed over reasons: one row per OD pair (and class,
+        for a baseline assigned with ``classes``) with its isolated
+        ``flow``, as :meth:`AssignmentResult.unassigned_by_pair` does."""
+        keys = [
+            name
+            for name in self.isolated.column_names
+            if name not in ("flow", "reason")
+        ]
+        totals = self.isolated.group_by(keys, use_threads=False).aggregate(
+            [("flow", "sum")]
+        )
+        return totals.select([*keys, "flow_sum"]).rename_columns([*keys, "flow"])
 
     def flow_array(self) -> np.ndarray:
         """The scenario's flow on every link (``float64``), in the row order

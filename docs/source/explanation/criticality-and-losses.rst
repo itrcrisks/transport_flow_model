@@ -61,6 +61,10 @@ When capacity limits split a pair's baseline flow over several paths, its
 ``initial_cost`` is its mean baseline cost per trip, weighted by the flow on
 each path, over all its paths, not only those the failure cut. Likewise
 ``disrupted_cost`` is the flow-weighted mean over the pair's new paths.
+That understates the loss of trips moved off the pair's cheapest path:
+with ``loss_baseline="affected"``, ``initial_cost`` is the mean over only
+the paths whose trips were rerouted or repriced, so each trip is compared
+with the path it was on.
 
 Cost changes
 ------------

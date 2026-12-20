@@ -222,6 +222,7 @@ impl PyPreparedDisruption {
         detail_paths=true,
         threads=None,
         tie_seed=None,
+        affected_baseline=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn sweep<'py>(
@@ -237,6 +238,7 @@ impl PyPreparedDisruption {
         detail_paths: bool,
         threads: Option<usize>,
         tie_seed: Option<u64>,
+        affected_baseline: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if threads == Some(0) {
             return Err(PyValueError::new_err("threads must be at least 1"));
@@ -261,6 +263,7 @@ impl PyPreparedDisruption {
             detail_paths,
             threads,
             tie_seed,
+            affected_baseline,
         };
         let network = &self.network;
         let paths = &self.paths;

@@ -9,6 +9,7 @@ from transport_flow_model.assignment import (
     AssignmentResult,
 )
 from transport_flow_model.disruption.engine import (
+    _affected_baseline,
     _affects_flow,
     _directed,
     _hard_capacity,
@@ -45,6 +46,7 @@ def disrupt(
     path_attributes: Sequence[str] = (),
     path_ids: str | None = None,
     tie_seed: int | None = None,
+    loss_baseline: str = "pair",
 ) -> DisruptionResults:
     """Evaluate disruption scenarios against a baseline assignment.
 
@@ -88,6 +90,13 @@ def disrupt(
     is a hard limit unless the baseline read it otherwise (never for
     ``"msa"``, where it only shapes the cost curve).
 
+    ``loss_baseline`` sets what a pair's loss is measured against:
+    ``"pair"`` (default), its mean cost per trip over all its baseline
+    paths; ``"affected"``, the mean over only the paths whose trips were
+    rerouted or repriced. They differ where the baseline split a pair over
+    paths of different cost, as capacity-constrained loading does: a trip
+    moved off the pair's cheapest path loses more than the pair mean says.
+
     With ``skip_unaffected`` (default), scenarios whose removed or changed
     links carry no baseline flow are skipped and listed in
     ``DisruptionResults.skipped``. ``path_attributes`` names link columns to
@@ -106,6 +115,7 @@ def disrupt(
     hard_capacity = _hard_capacity(base, capacity_constrained)
     directed = _directed(base, directed)
     tie_seed = _tie_seed(base, tie_seed)
+    affected_baseline = _affected_baseline(loss_baseline)
     links = _links_with_base_flow(network, base)
     base_paths, shares, by_id = _pair_level_paths(base, links)
     by_id = _paths_by_id(path_ids, by_id)
@@ -121,6 +131,7 @@ def disrupt(
             method=base.provenance.method,
             options=options,
             directed=directed,
+            affected_baseline=affected_baseline,
         )
     results = []
     skipped = []
@@ -161,6 +172,7 @@ def disrupt(
             detail="full",
             threads=None,
             tie_seed=tie_seed,
+            affected_baseline=affected_baseline,
         )
         for evaluated, tables in zip(run.summary["evaluated"], run.details):
             if not evaluated:

@@ -45,6 +45,9 @@ pub struct SweepSettings {
     /// Break ties between equal-cost paths by a random link order from this
     /// seed (see [`core::AllocationOptions::tie_seed`]).
     pub tie_seed: Option<u64>,
+    /// Measure each pair's loss against the mean over only its rerouted and
+    /// repriced baseline paths, rather than over all its baseline paths.
+    pub affected_baseline: bool,
 }
 
 /// Totals for one scenario.
@@ -266,10 +269,28 @@ fn evaluate(
         }
     }
 
-    // Losses over rerouted and repriced trips together.
+    // Losses over rerouted and repriced trips together, each pair against
+    // its mean baseline cost: over all its paths, or with
+    // `affected_baseline` over only those rerouted or repriced.
     let mut new_rows = output.rerouted_flows.clone();
     new_rows.extend(repriced.iter().cloned());
-    let initial_costs = core::initial_costs_for(&new_rows, paths.mean_cost_by_od());
+    let baseline_rows = settings.affected_baseline.then(|| {
+        let mut rows = inputs.affected_rows.clone();
+        rows.extend(&repriced_rows);
+        rows
+    });
+    let initial_costs = match &baseline_rows {
+        Some(rows) => {
+            let means = mean_by_pair(paths, rows, |row| paths.flows()[row].cost);
+            let mut costs = means
+                .into_iter()
+                .map(|((origin, destination), cost)| (origin, destination, cost))
+                .collect::<Vec<_>>();
+            costs.sort_by_key(|(origin, destination, _)| (*origin, *destination));
+            costs
+        }
+        None => core::initial_costs_for(&new_rows, paths.mean_cost_by_od()),
+    };
     let losses = core::losses_from_initial_costs(&initial_costs, &new_rows);
 
     // Per measure, each loss row's mean per trip before and after: the
@@ -281,6 +302,12 @@ fn evaluate(
         .enumerate()
         .map(|(index, measure)| {
             let changes = &measure_changes[index];
+            let affected_means = baseline_rows
+                .as_ref()
+                .map(|rows| mean_by_pair(paths, rows, |row| path_measures[index][row]));
+            let before_means = affected_means
+                .as_ref()
+                .unwrap_or(&pair_measure_means[index]);
             let mut new_by_pair: HashMap<(usize, usize), f64> = HashMap::new();
             for flow in &output.rerouted_flows {
                 *new_by_pair
@@ -301,7 +328,7 @@ fn evaluate(
                 .iter()
                 .map(|loss| {
                     let pair = (loss.origin, loss.destination);
-                    let before = pair_measure_means[index].get(&pair).copied().unwrap_or(0.0);
+                    let before = before_means.get(&pair).copied().unwrap_or(0.0);
                     let new_total = new_by_pair.get(&pair).copied().unwrap_or(0.0);
                     let after = if loss.flow > 0.0 {
                         new_total / loss.flow
@@ -383,6 +410,27 @@ fn evaluate(
         }
     });
     (summary, detail)
+}
+
+/// Each OD pair's flow-weighted mean of `value` over the baseline path
+/// `rows`.
+fn mean_by_pair(
+    paths: &PreparedOdPaths,
+    rows: &[usize],
+    value: impl Fn(usize) -> f64,
+) -> HashMap<(usize, usize), f64> {
+    let mut sums: HashMap<(usize, usize), (f64, f64)> = HashMap::new();
+    for row in rows {
+        let flow = &paths.flows()[*row];
+        let entry = sums
+            .entry((flow.origin, flow.destination))
+            .or_insert((0.0, 0.0));
+        entry.0 += flow.flow * value(*row);
+        entry.1 += flow.flow;
+    }
+    sums.into_iter()
+        .map(|(pair, (total, flow))| (pair, if flow > 0.0 { total / flow } else { 0.0 }))
+        .collect()
 }
 
 /// Sum of `values` over the links of `path`, with `changes` overriding.

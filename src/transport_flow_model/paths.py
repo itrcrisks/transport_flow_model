@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
@@ -191,8 +192,10 @@ def sum_link_attributes(
         (as a scenario that changes an attribute does).
 
     Raises :class:`ValueError` for an attribute that is not a link column,
-    or that would replace one of the path table's own columns, and for a
-    path through a link that is not in ``links``.
+    for one named as a path column (``origin_id``, ``destination_id``,
+    ``flow``, ``link_path``, ``link_index_path`` or ``cost``, whether or not
+    ``paths`` has it), and for a path through a link that is not in
+    ``links``.
     """
     reserved = [name for name in attributes if name in RESERVED_COLUMNS]
     if reserved:
@@ -271,7 +274,10 @@ def path_runs(
     skip_nulls : bool
         Report the first and last non-null value in each run instead (null
         only if every link of the run has none): for attributes only some
-        links carry, such as fare stages set only at fare-stage stops.
+        links carry, such as fare stages set only at fare-stage stops. A
+        floating-point NaN is a value, not a null: build the link table with
+        ``pa.Table.from_pandas`` or ``pa.array(..., from_pandas=True)`` to
+        read NaN as null.
 
     Returns one row per run, in path order and then run order:
     ``path_row`` (the row of ``paths``), ``run`` (its order within the
@@ -408,7 +414,9 @@ class LinkPathIndex:
     """
 
     def __init__(self, paths: pa.Table, links: pa.Table):
-        self._link_ids = links["link_id"].combine_chunks()
+        # A hash index of the link ids, built once: looking ids up against
+        # the Arrow array would rebuild one on every call.
+        self._positions = pd.Index(links["link_id"].to_pandas())
         positions, parents = path_link_positions(paths, links)
         order = np.argsort(positions, kind="stable")
         self._rows = parents[order]
@@ -418,13 +426,9 @@ class LinkPathIndex:
     def rows(self, link_ids: Sequence[Any]) -> np.ndarray:
         """Sorted, distinct path rows that use any of ``link_ids``; ids not
         in the link table are ignored."""
-        if len(link_ids) == 0:
-            return np.zeros(0, dtype=np.int64)
-        positions = pc.index_in(
-            pa.array(list(link_ids), type=self._link_ids.type), value_set=self._link_ids
-        )
-        found = [p for p in positions.to_pylist() if p is not None]
-        if not found:
+        found = self._find(link_ids)
+        found = found[found >= 0]
+        if found.size == 0:
             return np.zeros(0, dtype=np.int64)
         parts = [self._rows[self._starts[p] : self._starts[p + 1]] for p in found]
         return np.unique(np.concatenate(parts))
@@ -432,14 +436,17 @@ class LinkPathIndex:
     def rows_by_link(self, link_ids: Sequence[Any]) -> dict[Any, np.ndarray]:
         """For each of ``link_ids``, the path rows that use it (empty for an
         id not in the link table)."""
-        positions = pc.index_in(
-            pa.array(list(link_ids), type=self._link_ids.type), value_set=self._link_ids
-        ).to_pylist()
         return {
             link: (
                 np.unique(self._rows[self._starts[p] : self._starts[p + 1]])
-                if p is not None
+                if p >= 0
                 else np.zeros(0, dtype=np.int64)
             )
-            for link, p in zip(link_ids, positions)
+            for link, p in zip(link_ids, self._find(link_ids))
         }
+
+    def _find(self, link_ids: Sequence[Any]) -> np.ndarray:
+        """Positions of ``link_ids`` in the link table, -1 where absent."""
+        if len(link_ids) == 0:
+            return np.zeros(0, dtype=np.int64)
+        return self._positions.get_indexer(list(link_ids))

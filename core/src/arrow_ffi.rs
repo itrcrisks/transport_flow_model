@@ -252,6 +252,8 @@ pub struct PreparedDemands {
 
 pub struct DisruptionInputs {
     pub affected_flows: Vec<OdFlow>,
+    /// The baseline path row of each of `affected_flows`.
+    pub affected_rows: Vec<usize>,
     pub initial_costs_by_od: Vec<(usize, usize, f64)>,
 }
 
@@ -496,6 +498,7 @@ impl PreparedOdPaths {
         rows.sort_unstable();
         rows.dedup();
 
+        let affected_rows = rows.iter().map(|row| *row as usize).collect::<Vec<_>>();
         let affected_flows = rows
             .into_iter()
             .map(|row| self.flows[row as usize].clone())
@@ -504,6 +507,7 @@ impl PreparedOdPaths {
             crate::core::initial_costs_for(&affected_flows, &self.mean_cost_by_od);
         DisruptionInputs {
             affected_flows,
+            affected_rows,
             initial_costs_by_od,
         }
     }

@@ -219,8 +219,9 @@ The two kinds of flow are treated differently:
   ``ScenarioResult.repriced`` with their new path cost (the baseline path cost
   plus the cost changes along it) and ``base_row``, the row of the
   baseline's ``paths`` each one is; they are included in ``losses``.
-- ``initial_cost`` in ``losses`` is always the pair's baseline cost per
-  trip, and ``rerouting_loss`` is the pair's flow times the extra cost per
+- ``initial_cost`` in ``losses`` is the pair's mean baseline cost per
+  trip (over all its paths; with ``loss_baseline="affected"``, over the
+  rerouted and repriced ones), and ``rerouting_loss`` is the pair's flow times the extra cost per
   trip, rerouted and repriced flow together.
 
 Reroute flows on links whose cost changed

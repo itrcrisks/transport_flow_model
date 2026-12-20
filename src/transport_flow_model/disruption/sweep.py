@@ -13,6 +13,7 @@ from transport_flow_model.assignment import (
     AssignmentResult,
 )
 from transport_flow_model.disruption.engine import (
+    _affected_baseline,
     _attribute_overrides,
     _directed,
     _hard_capacity,
@@ -49,6 +50,7 @@ def sweep(
     path_ids: str | None = None,
     threads: int | None = None,
     tie_seed: int | None = None,
+    loss_baseline: str = "pair",
 ) -> SweepResult:
     """Evaluate many disruption scenarios in parallel, as summaries.
 
@@ -71,8 +73,8 @@ def sweep(
     ``scale``); with ``on_cost_change="keep"``, paths through such a link
     keep their route and are repriced.
 
-    ``on_cost_change``, ``capacity_constrained``, ``directed`` and
-    ``tie_seed`` are as for :func:`disrupt`, as is rerouting at a congested baseline's
+    ``on_cost_change``, ``capacity_constrained``, ``directed``,
+    ``tie_seed`` and ``loss_baseline`` are as for :func:`disrupt`, as is rerouting at a congested baseline's
     ``congested_cost``.
 
     ``base`` must include paths. ``detail`` also returns each scenario's
@@ -108,6 +110,7 @@ def sweep(
         path_ids=path_ids,
         threads=threads,
         tie_seed=tie_seed,
+        loss_baseline=loss_baseline,
     )
     start = time.perf_counter()
     rows, results = run.evaluate(scenarios)
@@ -136,6 +139,7 @@ def sweep_iter(
     chunk_size: int | None = None,
     threads: int | None = None,
     tie_seed: int | None = None,
+    loss_baseline: str = "pair",
 ) -> Iterator[tuple[dict[str, Any], ScenarioResult]]:
     """:func:`sweep`, one scenario at a time: yields each scenario's summary
     row (a dict of the ``SweepResult.summary`` columns) and its
@@ -185,6 +189,7 @@ def sweep_iter(
         path_ids=path_ids,
         threads=threads,
         tie_seed=tie_seed,
+        loss_baseline=loss_baseline,
     )
     if run.level is None:
         raise ValueError(
@@ -222,6 +227,7 @@ class _Sweep:
         path_ids: str | None,
         threads: int | None,
         tie_seed: int | None,
+        loss_baseline: str,
     ):
         self.level = _detail_level(detail)
         if path_attributes and self.level != "full":
@@ -245,6 +251,7 @@ class _Sweep:
             detail=self.level,
             threads=threads,
             tie_seed=_tie_seed(base, tie_seed),
+            affected_baseline=_affected_baseline(loss_baseline),
         )
         self.summary_schema = pa.schema(
             [

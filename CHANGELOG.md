@@ -88,6 +88,13 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `ScenarioResult.isolated_by_pair()`: `isolated` summed over reasons, as
+  `AssignmentResult.unassigned_by_pair()`.
+- `loss_baseline="pair" | "affected"` for `disrupt`, `sweep` and
+  `sweep_iter`: measure each pair's loss (and measure changes) against its
+  mean over all its baseline paths (default, as before) or over only the
+  paths rerouted or repriced, which counts the full loss of trips moved off
+  a pair's cheapest path.
 - `path_runs(paths, links, key, first=, last=, sums=)`: each path split
   into runs of consecutive links sharing a key (a ride on one route), with
   attributes at each run's first and last link and sums over it. For
@@ -275,6 +282,9 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- `LinkPathIndex.rows` and `rows_by_link` look link ids up in an index
+  built once, rather than hashing every link id on each call: about 100
+  times faster on a 200,000-link network (0.16 ms against 20 ms a call).
 - **Ties between equal-cost paths no longer depend on the order of the
   search:** at each node the way in over the lower link position wins
   (before, whichever the search found first). Flows can move between

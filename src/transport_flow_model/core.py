@@ -177,6 +177,7 @@ class PreparedDisruption:
         detail_paths: bool = True,
         threads: int | None = None,
         tie_seed: int | None = None,
+        affected_baseline: bool = False,
     ) -> dict[str, Any]:
         """Evaluate many scenarios in parallel against the baseline paths.
 
@@ -208,6 +209,7 @@ class PreparedDisruption:
             detail_paths,
             threads,
             tie_seed,
+            affected_baseline,
         )
         if detail:
             result["details"] = [
