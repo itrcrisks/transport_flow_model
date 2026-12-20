@@ -56,12 +56,16 @@ def _run_engine(
     directed: bool,
     reroute_changed: bool,
     skip_unaffected: bool,
-    detail: bool,
+    detail: str | None,
     threads: int | None,
 ) -> _EngineRun:
     """Evaluate ``scenarios`` in parallel in the Rust engine, the one place
     fixed-cost rerouting is computed (for both :func:`disrupt` and
     :func:`sweep`)."""
+    if "cost" in measures:
+        raise ValueError(
+            "cost is not a measure: its loss is already reported as rerouting_loss"
+        )
     missing = [name for name in measures if name not in links.column_names]
     if missing:
         raise ValueError(f"measures not in the network's link attributes: {missing}")
@@ -86,16 +90,24 @@ def _run_engine(
         directed=directed,
         reroute_changed=reroute_changed,
         skip_unaffected=skip_unaffected,
-        detail=detail,
+        detail=detail is not None,
+        detail_paths=detail == "full",
         threads=threads,
     )
     details = None
-    if detail:
+    if detail is not None:
         link_ids = links["link_id"]
         base_flow = _base_flows(links)
         details = [
             _result_from_tables(
-                scenario, core_scenario, tables, links, link_ids, base_flow
+                scenario,
+                core_scenario,
+                tables,
+                links,
+                link_ids,
+                base_flow,
+                measures=measures,
+                paths=detail == "full",
             )
             for scenario, core_scenario, tables in zip(
                 scenarios, core_scenarios, result["details"]
@@ -111,9 +123,37 @@ def _result_from_tables(
     links: pa.Table,
     link_ids: Any,
     base_flow: np.ndarray,
+    *,
+    measures: Sequence[str] = (),
+    paths: bool = True,
 ) -> ScenarioResult:
-    """A scenario's tables from the engine, in the package's result schemas."""
+    """A scenario's tables from the engine, in the package's result schemas.
+    Without ``paths``, only the per-pair tables."""
     loss_columns = ("flow", "initial_cost", "disrupted_cost", "rerouting_loss")
+    losses = as_float64(
+        tables["losses"].select(list(LOSS_COLUMNS)), columns=loss_columns
+    )
+    flow = losses["flow"].to_numpy()
+    # A scenario that was not evaluated has no rows, and no measure lists.
+    initials = tables["measure_initial"] or [[]] * len(measures)
+    disrupteds = tables["measure_disrupted"] or [[]] * len(measures)
+    for name, initial, disrupted in zip(measures, initials, disrupteds):
+        initial = np.asarray(initial, dtype="float64")
+        disrupted = np.asarray(disrupted, dtype="float64")
+        losses = losses.append_column(f"{name}_initial", pa.array(initial))
+        losses = losses.append_column(f"{name}_disrupted", pa.array(disrupted))
+        losses = losses.append_column(
+            f"{name}_loss", pa.array(flow * (disrupted - initial))
+        )
+    isolated = as_float64(tables["isolated_od"].select(list(UNASSIGNED_COLUMNS)))
+    if not paths:
+        return ScenarioResult(
+            scenario=scenario,
+            rerouted=None,
+            isolated=isolated,
+            losses=losses,
+            link_flow_changes=None,
+        )
     positions = pa.array(tables["link_positions"], pa.int64())
     changes = pa.table(
         {
@@ -131,10 +171,8 @@ def _result_from_tables(
         rerouted=as_float64(
             tables["rerouted_flows"].select(path_columns(tables["rerouted_flows"]))
         ),
-        isolated=as_float64(tables["isolated_od"].select(list(UNASSIGNED_COLUMNS))),
-        losses=as_float64(
-            tables["losses"].select(list(LOSS_COLUMNS)), columns=loss_columns
-        ),
+        isolated=isolated,
+        losses=losses,
         repriced=repriced,
         link_flow_changes=changes,
         _link_flows=lambda: _scenario_link_flows(links, core_scenario, changes),
@@ -270,6 +308,8 @@ def _paths_by_id(path_ids: str | None, baseline_by_id: bool) -> bool:
 
 def _with_path_ids(result: ScenarioResult, links: pa.Table) -> ScenarioResult:
     """``result`` with its paths naming links by id, as the baseline did."""
+    if result.rerouted is None:
+        return result
     return dataclasses.replace(
         result,
         rerouted=paths_to_ids(result.rerouted, links),
@@ -296,13 +336,17 @@ def _split_result(
 ) -> ScenarioResult:
     """A scenario's rerouted, repriced, isolated and loss tables split by
     demand class, in proportion to each pair's baseline class shares."""
+    additive = [
+        name
+        for name in result.losses.column_names
+        if name == "flow" or name.endswith("_loss")
+    ]
     changes = {
-        "rerouted": split_by_class(result.rerouted, shares, classes, ["flow"]),
         "isolated": split_by_class(result.isolated, shares, classes, ["flow"]),
-        "losses": split_by_class(
-            result.losses, shares, classes, ["flow", "rerouting_loss"]
-        ),
+        "losses": split_by_class(result.losses, shares, classes, additive),
     }
+    if result.rerouted is not None:
+        changes["rerouted"] = split_by_class(result.rerouted, shares, classes, ["flow"])
     if result.repriced is not None:
         # Rows of the pair-level paths are not rows of the class-split ones.
         repriced = result.repriced.drop_columns(

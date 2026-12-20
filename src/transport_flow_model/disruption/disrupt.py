@@ -152,7 +152,7 @@ def disrupt(
             directed=directed,
             reroute_changed=reroute_changed,
             skip_unaffected=skip_unaffected,
-            detail=True,
+            detail="full",
             threads=None,
         )
         for evaluated, tables in zip(run.summary["evaluated"], run.details):

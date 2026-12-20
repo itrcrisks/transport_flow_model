@@ -260,3 +260,33 @@ def test_flow_array_link_index_and_base_row(small):
                 baseline["destination_id"],
             )
     assert repriced_any
+
+
+def test_pairs_detail_reports_measures_per_pair(small):
+    network, base = small
+    swept = sweep(network, SCENARIOS, base, measures=["minutes"], detail="pairs")
+    full = sweep(network, SCENARIOS, base, measures=["minutes"], detail=True)
+    summary = swept.summary.to_pandas().set_index("scenario_id")
+    for scenario in SCENARIOS:
+        pairs = swept.details[scenario.id]
+        assert pairs.rerouted is None and pairs.link_flow_changes is None
+        assert pairs.repriced is None
+        losses = pairs.losses.to_pandas()
+        # The per-pair measure losses add up to the summary's.
+        assert losses["minutes_loss"].sum() == pytest.approx(
+            summary.loc[scenario.id, "minutes_loss"]
+        )
+        np.testing.assert_allclose(
+            losses["minutes_loss"],
+            losses["flow"] * (losses["minutes_disrupted"] - losses["minutes_initial"]),
+        )
+        # Full detail has the same per-pair tables, and the paths too.
+        assert full.details[scenario.id].losses.equals(pairs.losses)
+        assert full.details[scenario.id].isolated.equals(pairs.isolated)
+        assert full.details[scenario.id].rerouted is not None
+    with pytest.raises(ValueError, match="detail"):
+        sweep(network, SCENARIOS, base, detail="paths")
+    with pytest.raises(ValueError, match="rerouting_loss"):
+        sweep(network, SCENARIOS, base, measures=["cost"])
+    with pytest.raises(ValueError, match="path_attributes"):
+        sweep(network, SCENARIOS, base, detail="pairs", path_attributes=["minutes"])

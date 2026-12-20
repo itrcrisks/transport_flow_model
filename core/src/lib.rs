@@ -216,6 +216,7 @@ impl PyPreparedDisruption {
         reroute_changed=false,
         skip_unaffected=true,
         detail=false,
+        detail_paths=true,
         threads=None,
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -229,6 +230,7 @@ impl PyPreparedDisruption {
         reroute_changed: bool,
         skip_unaffected: bool,
         detail: bool,
+        detail_paths: bool,
         threads: Option<usize>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if threads == Some(0) {
@@ -251,6 +253,7 @@ impl PyPreparedDisruption {
             reroute_changed,
             skip_unaffected,
             detail,
+            detail_paths,
             threads,
         };
         let network = &self.network;
@@ -313,6 +316,13 @@ impl PyPreparedDisruption {
                     tables.set_item("losses", losses)?;
                     tables.set_item("repriced", repriced)?;
                     tables.set_item("repriced_rows", detail.repriced_rows.clone())?;
+                    let (initial, disrupted): (Vec<Vec<f64>>, Vec<Vec<f64>>) = detail
+                        .measure_means
+                        .iter()
+                        .map(|means| means.iter().copied().unzip())
+                        .unzip();
+                    tables.set_item("measure_initial", initial)?;
+                    tables.set_item("measure_disrupted", disrupted)?;
                     tables.set_item(
                         "link_positions",
                         detail

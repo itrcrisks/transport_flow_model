@@ -52,14 +52,16 @@ class ScenarioResult:
       with fixed-cost rerouting, where rerouted trips change no costs.
 
     :attr:`link_flows` gives the whole scenario link table, built when first
-    read.
+    read. From ``sweep(..., detail="pairs")`` a result holds the per-pair
+    tables only: ``rerouted``, ``repriced`` and ``link_flow_changes`` are
+    ``None``, and ``losses`` has the measures' columns (see :func:`sweep`).
     """
 
     scenario: Scenario
-    rerouted: pa.Table
+    rerouted: pa.Table | None
     isolated: pa.Table
     losses: pa.Table
-    link_flow_changes: pa.Table
+    link_flow_changes: pa.Table | None
     repriced: pa.Table | None = None
     spillover: pa.Table | None = None
     _link_flows: Callable[[], pa.Table] | None = field(
@@ -71,8 +73,8 @@ class ScenarioResult:
         """The scenario's flow on every link, in network link order
         (``float64``): the baseline flow plus ``link_flow_changes``. Cheaper
         than :attr:`link_flows` when only the flows are needed."""
-        if self._base_flow is None:
-            raise ValueError("this ScenarioResult was built without baseline flows")
+        if self._base_flow is None or self.link_flow_changes is None:
+            raise ValueError("this ScenarioResult was built without its link flows")
         flows = self._base_flow.copy()
         changes = self.link_flow_changes
         if changes.num_rows:

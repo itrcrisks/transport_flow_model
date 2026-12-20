@@ -88,6 +88,11 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `sweep(..., detail="pairs")`: per-pair tables only (`losses`,
+  `isolated`), without the path tables: much smaller and quicker than full
+  detail. With `measures`, `losses` gains `<measure>_initial`,
+  `<measure>_disrupted` and `<measure>_loss` per pair (also with full
+  detail), computed in the Rust engine.
 - `disrupt` and `sweep` take `path_ids="id" | "index"` to choose how
   rerouted and repriced paths name links, whatever the baseline used.
 - `ScenarioResult.flow_array()`: the scenario's flow on every link, in

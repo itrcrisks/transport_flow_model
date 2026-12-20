@@ -119,6 +119,17 @@ def test_disruption_results_split_the_same_way(network, classed):
     swept = sweep(network, scenarios, split, detail=True)
     assert swept.summary.equals(sweep(network, scenarios, whole).summary)
     assert "purpose" in swept.details["BD"].losses.column_names
+    # Per-pair measure losses split by class too, and still add up.
+    by_class_pairs = sweep(
+        network, scenarios, split, measures=["capacity"], detail="pairs"
+    ).details["BD"]
+    plain_pairs = sweep(
+        network, scenarios, whole, measures=["capacity"], detail="pairs"
+    ).details["BD"]
+    assert "purpose" in by_class_pairs.losses.column_names
+    assert _sum(by_class_pairs.losses, "capacity_loss") == pytest.approx(
+        _sum(plain_pairs.losses, "capacity_loss")
+    )
 
 
 def test_reloaded_baseline_names_its_classes(network, classed):

@@ -35,9 +35,11 @@ pub struct SweepSettings {
     pub reroute_changed: bool,
     /// Skip scenarios whose removed and changed links carry no baseline flow.
     pub skip_unaffected: bool,
-    /// Also return each scenario's rerouted, isolated, repriced and per-pair
-    /// tables, and its link flow changes.
+    /// Also return each scenario's per-pair losses and isolated demand.
     pub detail: bool,
+    /// With `detail`, also return the rerouted and repriced paths and the
+    /// link flow changes.
+    pub detail_paths: bool,
     /// Threads; `None` uses one per core.
     pub threads: Option<usize>,
 }
@@ -74,6 +76,10 @@ pub struct ScenarioDetail {
     pub repriced_rows: Vec<usize>,
     /// `(link, flow change)` for every link whose flow changed.
     pub link_flow_changes: Vec<(usize, f64)>,
+    /// Per measure, each `losses` row's `(initial, disrupted)` mean per
+    /// trip: over the pair's baseline paths, and over its rerouted and
+    /// repriced paths.
+    pub measure_means: Vec<Vec<(f64, f64)>>,
 }
 
 /// Evaluate `scenarios` against the baseline `paths` on `edges`, in
@@ -262,14 +268,20 @@ fn evaluate(
     let initial_costs = core::initial_costs_for(&new_rows, paths.mean_cost_by_od());
     let losses = core::losses_from_initial_costs(&initial_costs, &new_rows);
 
-    let measure_losses = measures
+    // Per measure, each loss row's mean per trip before and after: the
+    // pair's flow-weighted mean over its baseline paths, and over its
+    // rerouted and repriced paths. A measure's loss sums flow * (after -
+    // before) over the rows.
+    let measure_means = measures
         .iter()
         .enumerate()
         .map(|(index, measure)| {
             let changes = &measure_changes[index];
-            let mut new_total = 0.0;
+            let mut new_by_pair: HashMap<(usize, usize), f64> = HashMap::new();
             for flow in &output.rerouted_flows {
-                new_total += flow.flow * path_sum(&flow.link_path, measure, changes);
+                *new_by_pair
+                    .entry((flow.origin, flow.destination))
+                    .or_insert(0.0) += flow.flow * path_sum(&flow.link_path, measure, changes);
             }
             for (flow, row) in repriced.iter().zip(&repriced_rows) {
                 let change = flow
@@ -277,21 +289,34 @@ fn evaluate(
                     .iter()
                     .filter_map(|edge| changes.get(edge).map(|value| value - measure[*edge]))
                     .fold(0.0, |total, value| total + value);
-                new_total += flow.flow * (path_measures[index][*row] + change);
-            }
-            let mut flow_by_pair: HashMap<(usize, usize), f64> = HashMap::new();
-            for flow in &new_rows {
-                *flow_by_pair
+                *new_by_pair
                     .entry((flow.origin, flow.destination))
-                    .or_insert(0.0) += flow.flow;
+                    .or_insert(0.0) += flow.flow * (path_measures[index][*row] + change);
             }
-            let baseline_total = flow_by_pair
+            losses
                 .iter()
-                .map(|(pair, flow)| {
-                    flow * pair_measure_means[index].get(pair).copied().unwrap_or(0.0)
+                .map(|loss| {
+                    let pair = (loss.origin, loss.destination);
+                    let before = pair_measure_means[index].get(&pair).copied().unwrap_or(0.0);
+                    let new_total = new_by_pair.get(&pair).copied().unwrap_or(0.0);
+                    let after = if loss.flow > 0.0 {
+                        new_total / loss.flow
+                    } else {
+                        before
+                    };
+                    (before, after)
                 })
-                .fold(0.0, |total, value| total + value);
-            new_total - baseline_total
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let measure_losses = measure_means
+        .iter()
+        .map(|means| {
+            losses
+                .iter()
+                .zip(means)
+                .map(|(loss, (before, after))| loss.flow * (after - before))
+                .fold(0.0, |total, value| total + value)
         })
         .collect::<Vec<_>>();
 
@@ -317,6 +342,17 @@ fn evaluate(
     };
 
     let detail = settings.detail.then(|| {
+        if !settings.detail_paths {
+            // Per-pair tables only: drop the paths here rather than carry
+            // them across to Python.
+            return ScenarioDetail {
+                isolated: output.isolated_od,
+                isolated_reasons: output.isolated_reasons,
+                losses,
+                measure_means,
+                ..Default::default()
+            };
+        }
         let link_flow_changes = output
             .network_flows
             .iter()
@@ -339,6 +375,7 @@ fn evaluate(
             repriced,
             repriced_rows,
             link_flow_changes,
+            measure_means,
         }
     });
     (summary, detail)

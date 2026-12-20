@@ -40,7 +40,7 @@ def sweep(
     capacity_constrained: bool | None = None,
     directed: bool | None = None,
     skip_unaffected: bool = True,
-    detail: bool = False,
+    detail: bool | str = False,
     path_attributes: Sequence[str] = (),
     path_ids: str | None = None,
     threads: int | None = None,
@@ -68,15 +68,28 @@ def sweep(
     :func:`disrupt`, as is rerouting at a congested baseline's
     ``congested_cost``.
 
-    ``base`` must include paths. With ``detail=True`` each scenario's tables
-    are returned too, as :class:`ScenarioResult`, and ``path_attributes``
+    ``base`` must include paths. ``detail`` also returns each scenario's
+    :class:`ScenarioResult`, in ``SweepResult.details``:
+
+    - ``detail="pairs"``: per-pair tables only, ``losses`` and ``isolated``.
+      ``losses`` has, for each measure, ``<measure>_initial`` and
+      ``<measure>_disrupted`` (the pair's mean per trip over its baseline
+      paths, and over its rerouted and repriced ones) and ``<measure>_loss``
+      (``flow`` times their difference). ``rerouted``, ``repriced`` and
+      ``link_flow_changes`` are ``None``. Small and quick: what a
+      per-pair impact analysis needs.
+    - ``detail=True`` (or ``"full"``): those and the rerouted and repriced
+      paths and link flow changes.
+
+    With full detail, ``path_attributes``
     names link columns to sum along their rerouted and repriced paths, with
     the scenario's changes to those columns applied. ``path_ids`` sets how the
     rerouted and repriced paths name links: ``"id"`` (``link_path``) or
     ``"index"`` (``link_index_path``, link positions); by default, as the
     baseline's paths do.
     """
-    if path_attributes and not detail:
+    level = _detail_level(detail)
+    if path_attributes and level != "full":
         raise ValueError("path_attributes needs detail=True")
     start = time.perf_counter()
     if base.paths is None:
@@ -93,7 +106,7 @@ def sweep(
         directed=_directed(base, directed),
         reroute_changed=_reroute_changed(on_cost_change),
         skip_unaffected=skip_unaffected,
-        detail=detail,
+        detail=level,
         threads=threads,
     )
     columns = run.summary
@@ -136,3 +149,14 @@ def sweep(
     return SweepResult(
         summary=summary, details=details, wall_time_s=time.perf_counter() - start
     )
+
+
+def _detail_level(detail: bool | str) -> str | None:
+    """``"full"``, ``"pairs"`` or ``None`` (summaries only)."""
+    if detail is False or detail is None:
+        return None
+    if detail is True or detail == "full":
+        return "full"
+    if detail == "pairs":
+        return "pairs"
+    raise ValueError(f'detail must be True, False, "full" or "pairs", got {detail!r}')
