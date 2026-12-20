@@ -187,7 +187,7 @@ class PreparedDisruption:
         ``repriced_flow``, ``rerouting_loss`` and ``measure_losses``, one
         list per measure), and with ``detail``, ``details``: per scenario,
         ``rerouted_flows``, ``isolated_od``, ``losses`` and ``repriced``
-        tables, and ``link_positions`` and ``link_flow_changes``.
+        tables, ``link_positions`` and ``link_flow_changes``, and ``repriced_rows`` (the baseline path row of each repriced row).
         """
         result = self._inner.sweep(
             list(scenarios),
@@ -203,7 +203,8 @@ class PreparedDisruption:
             result["details"] = [
                 {
                     name: _from_ffi_stream(value)
-                    if name not in ("link_positions", "link_flow_changes")
+                    if name
+                    not in ("link_positions", "link_flow_changes", "repriced_rows")
                     else value
                     for name, value in tables.items()
                 }

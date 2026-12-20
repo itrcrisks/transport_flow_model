@@ -50,6 +50,11 @@ def disrupt(
     be rerouted is isolated. Link ids in a scenario that are not in the
     network are ignored.
 
+    ``disrupt`` returns every scenario's full tables, which is most of its
+    cost: it runs about as fast as ``sweep(..., detail=True)`` and several
+    times slower than :func:`sweep` with summaries only. For more than a
+    handful of scenarios, use :func:`sweep`.
+
     ``on_cost_change`` decides what happens to flows whose baseline path
     uses a link whose cost changed (and no removed link): ``"keep"``
     (default) keeps them on their path at its new cost, reported in
@@ -125,7 +130,10 @@ def disrupt(
             full = tables.pop("link_flows")
             results.append(
                 ScenarioResult(
-                    scenario=scenario, **tables, _link_flows=lambda full=full: full
+                    scenario=scenario,
+                    **tables,
+                    _link_flows=lambda full=full: full,
+                    _base_flow=reassigner.base_flow,
                 )
             )
     else:

@@ -1,5 +1,6 @@
 """sweep(): many scenarios in parallel, as summaries, matching disrupt()."""
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -234,3 +235,28 @@ def test_sweep_does_not_depend_on_threads(siouxfalls):
     one = sweep(network, scenarios, base, threads=1).summary
     four = sweep(network, scenarios, base, threads=4).summary
     assert one.equals(four)
+
+
+def test_flow_array_link_index_and_base_row(small):
+    network, base = small
+    swept = sweep(network, SCENARIOS, base, detail=True)
+    link_ids = network.to_table()["link_id"].to_pylist()
+    base_paths = base.paths.to_pylist()
+    repriced_any = False
+    for result in swept.details.values():
+        # flow_array is link_flows' flow column, without building the table.
+        np.testing.assert_allclose(
+            result.flow_array(), result.link_flows["flow"].to_numpy()
+        )
+        changes = result.link_flow_changes.to_pylist()
+        assert all(link_ids[row["link_index"]] == row["link_id"] for row in changes)
+        # Each kept path is the baseline path at base_row.
+        for row in result.repriced.to_pylist():
+            repriced_any = True
+            baseline = base_paths[row["base_row"]]
+            assert row["link_path"] == baseline["link_path"]
+            assert (row["origin_id"], row["destination_id"]) == (
+                baseline["origin_id"],
+                baseline["destination_id"],
+            )
+    assert repriced_any

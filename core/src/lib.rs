@@ -312,6 +312,7 @@ impl PyPreparedDisruption {
                     tables.set_item("isolated_od", isolated)?;
                     tables.set_item("losses", losses)?;
                     tables.set_item("repriced", repriced)?;
+                    tables.set_item("repriced_rows", detail.repriced_rows.clone())?;
                     tables.set_item(
                         "link_positions",
                         detail

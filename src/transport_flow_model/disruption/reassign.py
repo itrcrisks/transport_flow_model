@@ -193,6 +193,7 @@ class Reassigner:
             "link_flow_changes": pa.table(
                 {
                     "link_id": self.links["link_id"].take(pa.array(changed)),
+                    "link_index": pa.array(changed, pa.int64()),
                     "flow_change": pa.array(change[changed], pa.float64()),
                 }
             ),

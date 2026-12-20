@@ -108,6 +108,9 @@ def test_reassigned_detours_congest_and_spill_over(network, demand):
         )
     )
     assert changes == pytest.approx({"fast": 6.0, "ca": 6.0, "cut": -6.0}, abs=1e-6)
+    np.testing.assert_allclose(
+        reassigned.flow_array(), reassigned.link_flows["flow"].to_numpy(), atol=1e-9
+    )
 
     summary = disrupt(network, lose_cut, base=base, reroute="reassign").summary()
     assert summary["spillover_loss"].to_pylist() == pytest.approx([6.0])

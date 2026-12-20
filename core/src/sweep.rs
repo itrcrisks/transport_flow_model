@@ -70,6 +70,8 @@ pub struct ScenarioDetail {
     pub losses: Vec<Loss>,
     /// Baseline paths kept at their changed cost.
     pub repriced: Vec<OdFlow>,
+    /// The baseline path row each `repriced` row came from.
+    pub repriced_rows: Vec<usize>,
     /// `(link, flow change)` for every link whose flow changed.
     pub link_flow_changes: Vec<(usize, f64)>,
 }
@@ -335,6 +337,7 @@ fn evaluate(
             isolated_reasons: output.isolated_reasons,
             losses,
             repriced,
+            repriced_rows,
             link_flow_changes,
         }
     });

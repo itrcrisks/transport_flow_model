@@ -92,8 +92,11 @@ def _run_engine(
     details = None
     if detail:
         link_ids = links["link_id"]
+        base_flow = _base_flows(links)
         details = [
-            _result_from_tables(scenario, core_scenario, tables, links, link_ids)
+            _result_from_tables(
+                scenario, core_scenario, tables, links, link_ids, base_flow
+            )
             for scenario, core_scenario, tables in zip(
                 scenarios, core_scenarios, result["details"]
             )
@@ -107,14 +110,21 @@ def _result_from_tables(
     tables: Mapping[str, Any],
     links: pa.Table,
     link_ids: Any,
+    base_flow: np.ndarray,
 ) -> ScenarioResult:
     """A scenario's tables from the engine, in the package's result schemas."""
     loss_columns = ("flow", "initial_cost", "disrupted_cost", "rerouting_loss")
+    positions = pa.array(tables["link_positions"], pa.int64())
     changes = pa.table(
         {
-            "link_id": link_ids.take(pa.array(tables["link_positions"], pa.int64())),
+            "link_id": link_ids.take(positions),
+            "link_index": positions,
             "flow_change": pa.array(tables["link_flow_changes"], pa.float64()),
         }
+    )
+    repriced = as_float64(tables["repriced"].select(path_columns(tables["repriced"])))
+    repriced = repriced.append_column(
+        "base_row", pa.array(tables["repriced_rows"], pa.int64())
     )
     return ScenarioResult(
         scenario=scenario,
@@ -125,11 +135,10 @@ def _result_from_tables(
         losses=as_float64(
             tables["losses"].select(list(LOSS_COLUMNS)), columns=loss_columns
         ),
-        repriced=as_float64(
-            tables["repriced"].select(path_columns(tables["repriced"]))
-        ),
+        repriced=repriced,
         link_flow_changes=changes,
         _link_flows=lambda: _scenario_link_flows(links, core_scenario, changes),
+        _base_flow=base_flow,
     )
 
 
@@ -262,6 +271,16 @@ def _with_path_ids(result: ScenarioResult, links: pa.Table) -> ScenarioResult:
     )
 
 
+def _base_flows(links: pa.Table) -> np.ndarray:
+    """The baseline flow on each link, in link order (``float64``)."""
+    return np.asarray(
+        pc.fill_null(pc.cast(links["flow"], pa.float64()), 0.0).to_numpy(
+            zero_copy_only=False
+        ),
+        dtype="float64",
+    )
+
+
 def _split_result(
     result: ScenarioResult, shares: pa.Table, classes: Sequence[str]
 ) -> ScenarioResult:
@@ -275,7 +294,11 @@ def _split_result(
         ),
     }
     if result.repriced is not None:
-        changes["repriced"] = split_by_class(result.repriced, shares, classes, ["flow"])
+        # Rows of the pair-level paths are not rows of the class-split ones.
+        repriced = result.repriced.drop_columns(
+            [name for name in ("base_row",) if name in result.repriced.column_names]
+        )
+        changes["repriced"] = split_by_class(repriced, shares, classes, ["flow"])
     if result.spillover is not None:
         changes["spillover"] = split_by_class(
             result.spillover, shares, classes, ["flow", "spillover_loss"]

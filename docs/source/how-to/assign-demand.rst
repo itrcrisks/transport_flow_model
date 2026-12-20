@@ -2,13 +2,22 @@ Assign Demand to Least-Cost Paths
 =================================
 
 :func:`~transport_flow_model.assign` with ``method="sequential"`` puts each
-OD pair's demand on its least-cost path, one pair at a time. The result
+OD pair's demand on its least-cost path. Pairs do not depend on the order
+of the demand rows: with ``capacity_constrained=True``, pairs that ask for
+more of a link than it has left in a loading round share what is left in
+proportion to their demand (see :doc:`constrain-by-capacity`). The result
 holds the aggregate link flows, a cost per OD pair, any demand that could
 not be assigned, and — when asked for — the paths themselves.
 
 This is a single all-or-nothing pass: it takes no account of the congestion
 the assigned flow itself causes. For a solution where no traveller can
 improve their own cost by switching route, see :doc:`../explanation/equilibrium`.
+
+When two paths cost the same (to within ``1e-9``), the pair takes the one
+the shortest-path search reaches first, which depends on the order of the
+links in the network table. Where parallel links or routes tie, as parallel
+bus routes serving the same stops often do, all of a pair's flow goes to one
+of them; totals over the parallel links are unaffected.
 
 Single OD pair
 --------------

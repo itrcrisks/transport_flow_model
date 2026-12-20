@@ -112,6 +112,9 @@ def test_disruption_results_split_the_same_way(network, classed):
             assert _sum(getattr(a, name), column) == pytest.approx(
                 _sum(getattr(b, name), column)
             ), name
+        # Rows of the pair-level paths are not rows of the class-split ones.
+        assert "base_row" not in a.repriced.column_names
+        assert "base_row" in b.repriced.column_names
 
     swept = sweep(network, scenarios, split, detail=True)
     assert swept.summary.equals(sweep(network, scenarios, whole).summary)

@@ -88,6 +88,13 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `ScenarioResult.flow_array()`: the scenario's flow on every link, in
+  network link order, without building the link table; `link_flow_changes`
+  gains `link_index` (each link's position in the network link table).
+- `ScenarioResult.repriced` gains `base_row`, the row of `base.paths` each
+  kept path is (not set for a baseline assigned with `classes`).
+- `AssignmentResult.unassigned_by_pair()`: `unassigned` summed over
+  reasons, one row per pair.
 - `AssignmentResult.capacity` (`"hard"`, `"soft"`, `"none"`, or `None` when
   unknown) and `AssignmentResult.method_options` (the options a method ran
   with, defaults resolved), also accepted by `AssignmentResult.from_tables`.

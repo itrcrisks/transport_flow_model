@@ -92,7 +92,9 @@ class AssignmentResult:
       ``no_path`` (unreachable even ignoring capacity), ``capacity`` (every
       path has a full link), ``tolerance`` (a remainder dropped by
       ``residual_tolerance`` or ``min_residual_flow``), ``max_rounds`` or
-      ``stopped``. A pair can have one row per reason.
+      ``stopped``. A pair can have one row per reason, so sum by pair
+      before joining it to per-pair tables, or use
+      :meth:`unassigned_by_pair`.
     - ``paths``: per-path detail (``origin_id``, ``destination_id``,
       ``flow``, ``link_path``, ``cost``), one row per OD pair and path;
       only populated when ``assign(..., include_paths=True)``.
@@ -126,6 +128,32 @@ class AssignmentResult:
     report: LoadingReport | MSAReport | None = None
     capacity: str | None = None
     method_options: Mapping[str, Any] = field(default_factory=dict)
+
+    def unassigned_by_pair(self) -> pa.Table:
+        """``unassigned`` summed over reasons: one row per OD pair (and
+        class, if assigned with ``classes``) with its total unassigned
+        ``flow``.
+
+        >>> import pyarrow as pa
+        >>> result = AssignmentResult.from_tables(
+        ...     pa.table({"link_id": ["AB"], "flow": [0.0]}),
+        ...     unassigned=pa.table(
+        ...         {
+        ...             "origin_id": ["A", "A"],
+        ...             "destination_id": ["B", "B"],
+        ...             "flow": [2.0, 1.0],
+        ...             "reason": ["capacity", "max_rounds"],
+        ...         }
+        ...     ),
+        ... )
+        >>> result.unassigned_by_pair().to_pylist()
+        [{'origin_id': 'A', 'destination_id': 'B', 'flow': 3.0}]
+        """
+        keys = ["origin_id", "destination_id", *self.classes]
+        totals = self.unassigned.group_by(keys, use_threads=False).aggregate(
+            [("flow", "sum")]
+        )
+        return totals.select([*keys, "flow_sum"]).rename_columns([*keys, "flow"])
 
     @classmethod
     def from_tables(

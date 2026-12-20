@@ -204,7 +204,7 @@ scenario also makes ``CD`` cost 10, so the cheapest detour is the direct link
 >>> result.rerouted.to_pylist()
 [{'origin_id': 'A', 'destination_id': 'D', 'flow': 10.0, 'link_path': ['AD'], 'cost': 5.0}]
 >>> result.repriced.to_pylist()
-[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'link_path': ['CD'], 'cost': 10.0}]
+[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'link_path': ['CD'], 'cost': 10.0, 'base_row': 1}]
 >>> result.losses.select(["origin_id", "initial_cost", "disrupted_cost", "rerouting_loss"]).to_pylist()
 [{'origin_id': 'A', 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}, {'origin_id': 'C', 'initial_cost': 2.0, 'disrupted_cost': 10.0, 'rerouting_loss': 24.0}]
 >>> results.summary().to_pylist()
@@ -217,7 +217,8 @@ The two kinds of flow are treated differently:
 - Flows whose baseline path uses a link whose cost changed, but no removed
   link, keep their path by default. They are listed in
   ``ScenarioResult.repriced`` with their new path cost (the baseline path cost
-  plus the cost changes along it) and are included in ``losses``.
+  plus the cost changes along it) and ``base_row``, the row of the
+  baseline's ``paths`` each one is; they are included in ``losses``.
 - ``initial_cost`` in ``losses`` is always the pair's baseline cost per
   trip, and ``rerouting_loss`` is the pair's flow times the extra cost per
   trip, rerouted and repriced flow together.
