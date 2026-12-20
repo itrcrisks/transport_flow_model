@@ -56,7 +56,9 @@ def sweep(
     scenarios such as a criticality analysis that fails each asset in turn:
     the baseline paths are parsed once, scenarios run in parallel (``threads``,
     default one per core), and each returns one summary row rather than
-    full tables. Its ``rerouted_flow``, ``isolated_flow``,
+    full tables. When several sweeps run at once (as parallel workflow
+    jobs), set ``threads`` so that together they do not ask for more
+    threads than there are cores. Its ``rerouted_flow``, ``isolated_flow``,
     ``rerouting_loss`` and ``repriced_flow`` equal those of
     :meth:`DisruptionResults.summary`.
 
@@ -139,8 +141,9 @@ def sweep_iter(
     row (a dict of the ``SweepResult.summary`` columns) and its
     :class:`ScenarioResult`, in input order.
 
-    Scenarios run in parallel in chunks of ``chunk_size`` (default four per
-    thread), so only one chunk's results are held at once: process each
+    Scenarios run in parallel (``threads``, default one per core; set it
+    when several sweeps run at once) in chunks of ``chunk_size`` (default
+    four per thread), so only one chunk's results are held at once: process each
     result and let it go, and a detailed run over thousands of scenarios
     needs the memory of one chunk rather than of the whole run. The baseline
     is prepared once, when ``sweep_iter`` is called, as are the checks on

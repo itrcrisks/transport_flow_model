@@ -20,7 +20,11 @@ parallel bus routes serving the same stops often do, all of a pair's flow
 goes to one of them; totals over the parallel links are unaffected. To see
 how much per-route flows depend on it, assign with a few values of
 ``tie_seed``, which breaks ties by a random order of the links instead.
-Disruption rerouting breaks ties with the baseline's ``tie_seed``.
+Disruption rerouting breaks ties with the baseline's ``tie_seed``, read from
+``base.method_options``. A baseline rebuilt with
+:meth:`~transport_flow_model.AssignmentResult.from_tables` only has it if
+passed, as ``method_options={"tie_seed": ...}``; otherwise pass ``tie_seed``
+to ``disrupt`` or ``sweep``.
 
 Single OD pair
 --------------
@@ -165,7 +169,10 @@ starts and ends; a boarding charge applies once per ride.
 consecutive links that share a key, such as ``route_id``, with any link
 attribute at the first and last link of each run and any attribute summed
 over it. Links whose key is null (walks, boarding and alighting links) end a
-run:
+run. ``first`` and ``last`` take the value at the run's literal first and
+last link, null if that link has none; with ``skip_nulls=True`` they take the
+first and last value present instead, for attributes only some links carry,
+such as stages set only at fare-stage stops:
 
 >>> import pyarrow as pa
 >>> from transport_flow_model import path_runs

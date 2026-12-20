@@ -92,6 +92,9 @@ the versioning policy in the documentation).
   into runs of consecutive links sharing a key (a ride on one route), with
   attributes at each run's first and last link and sums over it. For
   pricing stage fares; vectorised (4 million path links in about 0.6 s).
+  `first` and `last` take the literal first and last link's value;
+  `skip_nulls=True` takes the first and last value present, for attributes
+  only some links carry.
 - `tie_seed` for every assignment method, `disrupt`, `sweep` and
   `sweep_iter` (and `core.allocate`): ties between equal-cost paths are
   broken by a random link order from that seed, to test how much flows on

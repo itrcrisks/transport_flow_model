@@ -82,7 +82,9 @@ def disrupt(
 
     ``capacity_constrained``, ``directed`` and ``tie_seed`` (see
     :func:`~transport_flow_model.assign`) default to how the baseline was
-    assigned (``base.capacity`` and ``base.method_options``): capacity
+    assigned (``base.capacity`` and ``base.method_options``; a baseline
+    rebuilt with :meth:`~transport_flow_model.AssignmentResult.from_tables` has them only if
+    passed there) (``base.capacity`` and ``base.method_options``): capacity
     is a hard limit unless the baseline read it otherwise (never for
     ``"msa"``, where it only shapes the cost curve).
 

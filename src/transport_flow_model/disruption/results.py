@@ -33,8 +33,8 @@ class ScenarioResult:
       mean cost per trip of its rerouted and repriced paths) and
       ``rerouting_loss``, ``flow * (disrupted_cost - initial_cost)``: the
       extra cost summed over those trips.
-    - ``link_flow_changes``: ``link_id``, ``link_index`` (the link's
-      position in the network link table) and ``flow_change`` for every link
+    - ``link_flow_changes``: ``link_id``, ``link_index`` (the link's row
+      in the link table given to ``Network``) and ``flow_change`` for every link
       whose flow changed against the baseline. :meth:`flow_array` applies
       them to the baseline flows.
     - ``repriced``: baseline paths kept although they use a link whose cost
@@ -70,9 +70,10 @@ class ScenarioResult:
     _base_flow: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def flow_array(self) -> np.ndarray:
-        """The scenario's flow on every link, in network link order
-        (``float64``): the baseline flow plus ``link_flow_changes``. Cheaper
-        than :attr:`link_flows` when only the flows are needed."""
+        """The scenario's flow on every link (``float64``), in the row order
+        of the link table given to :class:`~transport_flow_model.Network`:
+        the baseline flow plus ``link_flow_changes``. Cheaper than
+        :attr:`link_flows` when only the flows are needed."""
         if self._base_flow is None or self.link_flow_changes is None:
             raise ValueError("this ScenarioResult was built without its link flows")
         flows = self._base_flow.copy()

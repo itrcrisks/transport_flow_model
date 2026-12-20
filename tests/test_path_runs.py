@@ -110,3 +110,72 @@ def test_matches_a_plain_loop_on_random_paths():
             k: e[k] for k in ("path_row", "run", "route_id", "links")
         }
         assert g["value"] == pytest.approx(e["value"])
+
+
+def test_skip_nulls_takes_the_first_and_last_value_present():
+    # Fare stages only at some stops: b1 and b3 have none.
+    links = pa.table(
+        {
+            "link_id": ["b1", "b2", "b3", "b4", "c1"],
+            "route_id": ["42", "42", "42", "42", "77"],
+            "stage": [None, 2, None, 4, None],
+        }
+    )
+    paths = pa.table({"link_path": [["b1", "b2", "b3", "b4", "c1"]]})
+
+    def ends(**kwargs):
+        runs = path_runs(
+            paths, links, "route_id", first=["stage"], last=["stage"], **kwargs
+        ).to_pylist()
+        return [(r["first_stage"], r["last_stage"]) for r in runs]
+
+    # Literal first and last links: b1 and b4 on route 42, c1 on 77.
+    assert ends() == [(None, 4), (None, None)]
+    # First and last values present; none at all on route 77.
+    assert ends(skip_nulls=True) == [(2, 4), (None, None)]
+
+
+def test_skip_nulls_matches_a_plain_loop_on_random_paths():
+    rng = np.random.default_rng(2)
+    n_links = 30
+    routes = rng.choice(["a", "b", None], size=n_links).tolist()
+    stages = [
+        int(s) if rng.random() < 0.4 else None for s in rng.integers(0, 50, n_links)
+    ]
+    links = pa.table(
+        {
+            "link_id": [f"l{i}" for i in range(n_links)],
+            "route_id": routes,
+            "stage": stages,
+        }
+    )
+    paths = [
+        [f"l{i}" for i in rng.integers(0, n_links, rng.integers(0, 12))]
+        for _ in range(300)
+    ]
+    got = path_runs(
+        pa.table({"link_path": paths}),
+        links,
+        "route_id",
+        first=["stage"],
+        last=["stage"],
+        skip_nulls=True,
+    ).to_pylist()
+
+    route = dict(zip(links["link_id"].to_pylist(), routes))
+    stage = dict(zip(links["link_id"].to_pylist(), stages))
+    expected = []
+    for path in paths:
+        current, values = None, None
+        for link in path + [None]:
+            key = route[link] if link is not None else None
+            if key != current or key is None:
+                if current is not None:
+                    present = [v for v in values if v is not None]
+                    expected.append(
+                        (present[0], present[-1]) if present else (None, None)
+                    )
+                current, values = key, []
+            if key is not None:
+                values.append(stage[link])
+    assert [(r["first_stage"], r["last_stage"]) for r in got] == expected

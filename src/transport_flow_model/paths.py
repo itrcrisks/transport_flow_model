@@ -240,6 +240,7 @@ def path_runs(
     first: Sequence[str] = (),
     last: Sequence[str] = (),
     sums: Sequence[str] = (),
+    skip_nulls: bool = False,
 ) -> pa.Table:
     """Split each path into runs of consecutive links that share a ``key``.
 
@@ -261,10 +262,16 @@ def path_runs(
         The link column that defines runs.
     first, last : sequence of str
         Link columns to report at the first and at the last link of each
-        run, as ``first_<name>`` and ``last_<name>``; any type.
+        run, as ``first_<name>`` and ``last_<name>``; any type. By default
+        the value is that of the literal first or last link, null if that
+        link's value is null.
     sums : sequence of str
         Numeric link columns to sum over each run's links (nulls count as
         zero), under their own names.
+    skip_nulls : bool
+        Report the first and last non-null value in each run instead (null
+        only if every link of the run has none): for attributes only some
+        links carry, such as fare stages set only at fare-stage stops.
 
     Returns one row per run, in path order and then run order:
     ``path_row`` (the row of ``paths``), ``run`` (its order within the
@@ -325,13 +332,19 @@ def path_runs(
         "links": pa.array(counts, pa.int64()),
     }
     for name in first:
-        columns[f"first_{name}"] = links[name].take(
-            pa.array(positions[starts], pa.int64())
+        rows_taken = (
+            _non_null_ends(links[name], positions, on_run, run_of, starts.size)[0]
+            if skip_nulls
+            else pa.array(positions[starts], pa.int64())
         )
+        columns[f"first_{name}"] = links[name].take(rows_taken)
     for name in last:
-        columns[f"last_{name}"] = links[name].take(
-            pa.array(positions[ends], pa.int64())
+        rows_taken = (
+            _non_null_ends(links[name], positions, on_run, run_of, starts.size)[1]
+            if skip_nulls
+            else pa.array(positions[ends], pa.int64())
         )
+        columns[f"last_{name}"] = links[name].take(rows_taken)
     for name in sums:
         values = np.asarray(
             pc.fill_null(pc.cast(links[name], pa.float64()), 0.0).to_numpy(
@@ -346,6 +359,34 @@ def path_runs(
             pa.float64(),
         )
     return pa.table(columns)
+
+
+def _non_null_ends(
+    column: pa.ChunkedArray,
+    positions: np.ndarray,
+    on_run: np.ndarray,
+    run_of: np.ndarray,
+    n_runs: int,
+) -> tuple[pa.Array, pa.Array]:
+    """Per run, the link rows of its first and last link with a non-null
+    value in ``column``: null where the run has none."""
+    valid = np.asarray(column.is_valid(), dtype=bool)[positions[on_run]]
+    runs = run_of[valid]
+    rows = positions[on_run][valid]
+    # runs is sorted, so a run's first and last valid links are where its
+    # value first appears, in order and in reverse.
+    present, first_at = np.unique(runs, return_index=True)
+    last_at = runs.size - 1 - np.unique(runs[::-1], return_index=True)[1]
+    first = np.zeros(n_runs, dtype=np.int64)
+    last = np.zeros(n_runs, dtype=np.int64)
+    first[present] = rows[first_at]
+    last[present] = rows[last_at]
+    missing = np.ones(n_runs, dtype=bool)
+    missing[present] = False
+    return (
+        pa.array(first, pa.int64(), mask=missing),
+        pa.array(last, pa.int64(), mask=missing),
+    )
 
 
 class LinkPathIndex:
