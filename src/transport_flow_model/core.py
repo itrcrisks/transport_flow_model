@@ -109,6 +109,7 @@ class PreparedNetwork:
         progress: Callable[[dict[str, Any]], object] | None = None,
         include_paths: bool = True,
         index_paths: bool = False,
+        tie_seed: int | None = None,
     ) -> dict[str, Any]:
         """Allocate OD demand; see :func:`allocate`."""
         result = self._inner.allocate(
@@ -122,6 +123,7 @@ class PreparedNetwork:
             progress,
             include_paths,
             index_paths,
+            tie_seed,
         )
         report = result.pop("report")
         tables = {name: _from_ffi_stream(payload) for name, payload in result.items()}
@@ -174,6 +176,7 @@ class PreparedDisruption:
         detail: bool = False,
         detail_paths: bool = True,
         threads: int | None = None,
+        tie_seed: int | None = None,
     ) -> dict[str, Any]:
         """Evaluate many scenarios in parallel against the baseline paths.
 
@@ -204,6 +207,7 @@ class PreparedDisruption:
             detail,
             detail_paths,
             threads,
+            tie_seed,
         )
         if detail:
             result["details"] = [
@@ -256,6 +260,7 @@ def allocate(
     progress: Callable[[dict[str, Any]], object] | None = None,
     include_paths: bool = True,
     index_paths: bool = False,
+    tie_seed: int | None = None,
 ) -> dict[str, Any]:
     """Allocate OD demand to least-cost paths.
 
@@ -289,6 +294,12 @@ def allocate(
     link positions in network link order, ``int32``) instead of
     ``link_path`` (lists of link ids).
 
+    Of two paths that cost the same (to within ``1e-9``), the one whose
+    links come earlier in the network table wins: at each node, the way in
+    over the lower link position. ``tie_seed`` breaks ties by a random order
+    of the links drawn from that seed instead, to test how much flows on
+    parallel links depend on it.
+
     ``report`` holds ``rounds`` (the list of those dicts), and the flow
     unassigned because of the tolerances (``flow_below_tolerance``) or
     because the rounds ran out (``flow_at_max_rounds``).
@@ -304,6 +315,7 @@ def allocate(
         progress=progress,
         include_paths=include_paths,
         index_paths=index_paths,
+        tie_seed=tie_seed,
     )
 
 

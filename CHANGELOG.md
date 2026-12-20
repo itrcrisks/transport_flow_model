@@ -88,6 +88,11 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `tie_seed` for every assignment method, `disrupt`, `sweep` and
+  `sweep_iter` (and `core.allocate`): ties between equal-cost paths are
+  broken by a random link order from that seed, to test how much flows on
+  parallel links (parallel bus routes, say) depend on which path wins.
+  Rerouting uses the baseline's seed unless given one.
 - `sweep_iter(...)`: `sweep` one scenario at a time, yielding each
   summary row and `ScenarioResult` in input order. Scenarios run in
   parallel chunks (`chunk_size`), so a detailed run holds one chunk in
@@ -263,6 +268,13 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- **Ties between equal-cost paths no longer depend on the order of the
+  search:** at each node the way in over the lower link position wins
+  (before, whichever the search found first). Flows can move between
+  parallel equal-cost links. Equilibrium methods take a different route to
+  the same equilibrium: `"msa"` on SiouxFalls now reaches a gap of 1e-3 in
+  987 passes (was 743; across tie seeds, 782 to 950), at the same
+  objective. The documented SiouxFalls figures are updated.
 - **Rust core:** arrow 60. Tables cross into Rust through arrow's own
   pyarrow bridge rather than hand-written capsule code (no `unsafe` left in
   the Arrow layer), and come back as `pyarrow.RecordBatchReader`s. Numeric

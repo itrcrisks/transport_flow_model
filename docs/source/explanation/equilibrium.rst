@@ -41,9 +41,9 @@ gap costs roughly ten times the passes. On siouxfalls:
 ===================== ====================
 passes                relative gap
 ===================== ====================
-1 (all-or-nothing)    8.821e+00
-50 (the default)      1.573e-02
-743                   9.963e-04
+1 (all-or-nothing)    8.716e+00
+50 (the default)      2.046e-02
+987                   9.984e-04
 ===================== ====================
 
 That is why MSA is simple, reliable and slow, and why it is the baseline
@@ -84,8 +84,8 @@ evaluation is between 0.06% and 2% of an MSA pass, so the curve is not a hot
 loop.
 
 **A gap is only meaningful against the curve that produced the flows.** The
-same converged siouxfalls flows score ``9.963e-04`` measured with BPR — the
-curve they were assigned with — and ``6.262e-02`` measured with a conical
+same converged siouxfalls flows score ``9.984e-04`` measured with BPR — the
+curve they were assigned with — and ``6.252e-02`` measured with a conical
 curve. Neither number is wrong; they are gaps for two different models, and
 only one of them describes that run. This is why
 :func:`~transport_flow_model.relative_gap` and
@@ -98,7 +98,7 @@ Checking a solution
 
 User equilibrium minimizes the Beckmann objective, which gives an
 independent check: a converged run's objective should sit just above the
-published best-known value. The 743-pass run above lands **0.167%** over
+published best-known value. The 987-pass run above lands **0.167%** over
 ``datasets.BEST_KNOWN["siouxfalls"]``, which is what a gap of 1e-3 buys.
 
 Paths of an equilibrium
@@ -118,4 +118,4 @@ the congested costs, held fixed. Converge well first. A pair's loss is
 measured against its mean baseline cost; short of equilibrium its paths
 still differ in cost, so a detour can undercut that mean and a few losses
 come out negative (on SiouxFalls, 1.6% of the positive losses at a gap of
-2e-2, nothing by 4e-4).
+2e-2, 0.02% at 4e-4).

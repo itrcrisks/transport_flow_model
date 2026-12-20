@@ -19,6 +19,7 @@ from transport_flow_model.disruption.engine import (
     _resolve_changes,
     _run_engine,
     _split_result,
+    _tie_seed,
     _with_path_attributes,
     _with_path_ids,
 )
@@ -43,6 +44,7 @@ def disrupt(
     skip_unaffected: bool = True,
     path_attributes: Sequence[str] = (),
     path_ids: str | None = None,
+    tie_seed: int | None = None,
 ) -> DisruptionResults:
     """Evaluate disruption scenarios against a baseline assignment.
 
@@ -78,8 +80,9 @@ def disrupt(
       :class:`NotImplementedError`, as the cost model sets the costs.
       Slower: one assignment per scenario.
 
-    ``capacity_constrained`` and ``directed`` default to how the baseline
-    was assigned (``base.capacity`` and ``base.method_options``): capacity
+    ``capacity_constrained``, ``directed`` and ``tie_seed`` (see
+    :func:`~transport_flow_model.assign`) default to how the baseline was
+    assigned (``base.capacity`` and ``base.method_options``): capacity
     is a hard limit unless the baseline read it otherwise (never for
     ``"msa"``, where it only shapes the cost curve).
 
@@ -100,12 +103,13 @@ def disrupt(
     reroute_changed = _reroute_changed(on_cost_change)
     hard_capacity = _hard_capacity(base, capacity_constrained)
     directed = _directed(base, directed)
+    tie_seed = _tie_seed(base, tie_seed)
     links = _links_with_base_flow(network, base)
     base_paths, shares, by_id = _pair_level_paths(base, links)
     by_id = _paths_by_id(path_ids, by_id)
     reassigner = None
     if reroute == "reassign":
-        options = {**base.method_options, "directed": directed}
+        options = {**base.method_options, "directed": directed, "tie_seed": tie_seed}
         if base.provenance.method == "congestion":
             options["capacity_constrained"] = hard_capacity
         reassigner = Reassigner(
@@ -154,6 +158,7 @@ def disrupt(
             skip_unaffected=skip_unaffected,
             detail="full",
             threads=None,
+            tie_seed=tie_seed,
         )
         for evaluated, tables in zip(run.summary["evaluated"], run.details):
             if not evaluated:

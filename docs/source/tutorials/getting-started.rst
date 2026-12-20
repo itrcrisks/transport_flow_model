@@ -42,7 +42,7 @@ Sort it to find where the traffic went:
 
 >>> flows = loaded.link_flows.to_pandas()
 >>> flows.nlargest(3, "flow")[["from_node", "to_node", "flow"]].to_dict("records")
-[{'from_node': 10, 'to_node': 16, 'flow': 28200.0}, {'from_node': 16, 'to_node': 10, 'flow': 28100.0}, {'from_node': 16, 'to_node': 17, 'flow': 26700.0}]
+[{'from_node': 16, 'to_node': 10, 'flow': 28100.0}, {'from_node': 10, 'to_node': 16, 'flow': 28000.0}, {'from_node': 16, 'to_node': 17, 'flow': 26700.0}]
 
 The corridor between nodes 10 and 16 is the busiest in the network, in both
 directions.
@@ -51,15 +51,15 @@ Step 3: find out how wrong that is
 ----------------------------------
 
 That assignment routed everyone by *free-flow* cost — as if the roads were
-empty. They are not: 28,200 vehicles were just put on one link. The
+empty. They are not: 28,100 vehicles were just put on one link. The
 *relative gap* measures how far the result is from a state where nobody
 could do better by switching route.
 
 >>> from transport_flow_model import relative_gap
 >>> f"{relative_gap(network, demand, loaded):.2f}"
-'8.82'
+'8.72'
 
-Zero would mean equilibrium. 8.82 means total travel time is nearly ten
+Zero would mean equilibrium. 8.72 means total travel time is nearly ten
 times what it would be if everyone took the route that is actually cheapest
 at these flows. The first answer is a long way off.
 
@@ -74,24 +74,24 @@ averaging the results, until the gap is small enough. Ask for a gap of
 ...     network, demand, "msa", target_gap=1e-3, max_iterations=2000
 ... )
 >>> equilibrium.provenance.iterations
-743
+987
 >>> f"{equilibrium.provenance.relative_gap:.3e}"
-'9.963e-04'
+'9.984e-04'
 
-743 passes to move four orders of magnitude. Now compare the busiest links
+987 passes to move four orders of magnitude. Now compare the busiest links
 with step 2:
 
 >>> settled = equilibrium.link_flows.to_pandas()
 >>> settled.nlargest(3, "flow")[["from_node", "to_node", "flow"]].round(0).to_dict("records")
-[{'from_node': 15, 'to_node': 10, 'flow': 23210.0}, {'from_node': 10, 'to_node': 15, 'flow': 23139.0}, {'from_node': 10, 'to_node': 9, 'flow': 21833.0}]
+[{'from_node': 15, 'to_node': 10, 'flow': 23206.0}, {'from_node': 10, 'to_node': 15, 'flow': 23143.0}, {'from_node': 10, 'to_node': 9, 'flow': 21834.0}]
 
-A different corridor is busiest. The 10–16 link that dominated step 2 has
+A different corridor is busiest. The 16–10 link that dominated step 2 has
 lost more than half its traffic:
 
->>> f"{settled.query('from_node == 10 and to_node == 16')['flow'].iloc[0]:.0f}"
-'11047'
+>>> f"{settled.query('from_node == 16 and to_node == 10')['flow'].iloc[0]:.0f}"
+'11077'
 
-28,200 down to 11,047. Once congestion is priced in, traffic spreads onto
+28,100 down to 11,077. Once congestion is priced in, traffic spreads onto
 alternatives the free-flow assignment ignored — and the answer to "which
 road carries the most" changes. That is the reason equilibrium matters:
 step 2 did not just get the magnitudes wrong, it identified the wrong link.
@@ -119,21 +119,21 @@ equilibrium can too, if assigned with ``include_paths=True`` (see
 
 >>> from transport_flow_model import Scenario, disrupt
 >>> busiest = int(flows.nlargest(1, "flow").iloc[0]["link_id"])
->>> lose = [Scenario.remove_links("lose_10_16", [busiest])]
+>>> lose = [Scenario.remove_links("lose_16_10", [busiest])]
 >>> results = disrupt(network, lose, base=loaded)
 >>> results.summary().to_pandas().round(0).to_dict("records")
-[{'scenario_id': 'lose_10_16', 'rerouted_flow': 28200.0, 'isolated_flow': 0.0, 'rerouting_loss': 96700.0, 'repriced_flow': 0.0}]
+[{'scenario_id': 'lose_16_10', 'rerouted_flow': 28100.0, 'isolated_flow': 0.0, 'rerouting_loss': 97300.0, 'repriced_flow': 0.0}]
 
-All 28,200 trips that used that link found another route. Rerouting reads
+All 28,100 trips that used that link found another route. Rerouting reads
 capacity the way the baseline did, and step 2 assigned without capacity
 limits, so detours may overfill links. Hold them to capacity instead and
 most trips cannot be rerouted:
 
 >>> capped = disrupt(network, lose, base=loaded, capacity_constrained=True)
 >>> capped.summary().to_pandas().round(0).to_dict("records")
-[{'scenario_id': 'lose_10_16', 'rerouted_flow': 4916.0, 'isolated_flow': 23284.0, 'rerouting_loss': 12676.0, 'repriced_flow': 0.0}]
+[{'scenario_id': 'lose_16_10', 'rerouted_flow': 4816.0, 'isolated_flow': 23284.0, 'rerouting_loss': 12196.0, 'repriced_flow': 0.0}]
 
-About 4,900 found room on another route, and 23,284 could not: they are
+About 4,800 found room on another route, and 23,284 could not: they are
 *isolated*, as the alternatives were already full. Isolated demand is
 reported separately from rerouting loss precisely because no travel-time
 figure describes it; a trip that cannot be made has no detour cost.

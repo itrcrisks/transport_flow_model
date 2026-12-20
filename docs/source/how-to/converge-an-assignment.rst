@@ -17,9 +17,9 @@ Ask for a gap and give a budget large enough to reach it.
 >>> demand = Demand.from_tntp(instance)
 >>> result = assign(network, demand, "msa", target_gap=1e-3, max_iterations=2000)
 >>> result.provenance.iterations
-743
+987
 >>> f"{result.provenance.relative_gap:.3e}"
-'9.963e-04'
+'9.984e-04'
 
 The reported gap always describes the flows returned beside it, whichever
 way the run stopped — target reached, time limit, or iteration budget.
@@ -35,7 +35,7 @@ screening budget:
 ...     warnings.simplefilter("always")
 ...     screening = assign(network, demand, "msa", max_iterations=50)
 >>> print(str(caught[0].message))
-msa stopped after 50 passes at relative gap 1.573e-02, above the target 1.000e-04; max_iterations reached. Raise max_iterations or relax target_gap; provenance.relative_gap and report.gap_history record what was reached.
+msa stopped after 50 passes at relative gap 2.046e-02, above the target 1.000e-04; max_iterations reached. Raise max_iterations or relax target_gap; provenance.relative_gap and report.gap_history record what was reached.
 
 Either raise ``max_iterations``, relax ``target_gap``, or — if a screening
 run is what you wanted — silence the warning deliberately:
@@ -44,7 +44,7 @@ run is what you wanted — silence the warning deliberately:
 ...     warnings.simplefilter("ignore", category=UserWarning)
 ...     screening = assign(network, demand, "msa", max_iterations=50)
 >>> f"{screening.provenance.relative_gap:.3e}"
-'1.573e-02'
+'2.046e-02'
 
 To fail loudly instead, promote it to an error with
 ``warnings.simplefilter("error", ConvergenceWarning)``.
@@ -56,7 +56,7 @@ Choose a budget from the gap history
 without guessing:
 
 >>> [f"{gap:.3e}" for gap in screening.report.gap_history[:3]]
-['8.821e+00', '1.474e+00', '9.609e-01']
+['8.716e+00', '2.946e+00', '1.517e+00']
 
 Cap the wall clock instead
 --------------------------
@@ -86,21 +86,21 @@ Pass any :class:`~transport_flow_model.costs.CostFunction` as
 ...         network, demand, "msa", cost_model=conical, max_iterations=200
 ...     )
 >>> f"{conical_result.provenance.relative_gap:.3e}"
-'3.156e-03'
+'3.172e-03'
 
 **Score the run with the same curve you assigned it with.**
 :func:`~transport_flow_model.relative_gap` defaults to BPR, so passing the
 curve is not optional if you assigned with something else:
 
 >>> f"{relative_gap(network, demand, conical_result, cost_model=conical):.3e}"
-'3.156e-03'
+'3.172e-03'
 
 Omitting it silently measures a different model — the same flows score an
 order of magnitude worse against the default BPR curve, and that number
 describes a run nobody performed.
 
 >>> f"{relative_gap(network, demand, conical_result):.3e}"
-'7.773e-02'
+'7.772e-02'
 
 Price time, distance and charges
 --------------------------------
@@ -123,7 +123,7 @@ cost function in its own right, so ``"msa"`` and
 ...         network, demand, "msa", cost_model=priced, max_iterations=200
 ...     )
 >>> f"{relative_gap(network, demand, priced_result, cost_model=priced):.3e}"
-'3.859e-03'
+'5.171e-03'
 
 Its ``value_of_time``, ``per_km`` (with a ``length`` column),
 ``charge_column``, ``congested_column`` and ``period_hours`` set the prices,

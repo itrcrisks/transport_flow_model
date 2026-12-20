@@ -73,6 +73,7 @@ impl PyPreparedNetwork {
         progress=None,
         include_paths=true,
         index_paths=false,
+        tie_seed=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn allocate<'py>(
@@ -88,6 +89,7 @@ impl PyPreparedNetwork {
         progress: Option<Py<PyAny>>,
         include_paths: bool,
         index_paths: bool,
+        tie_seed: Option<u64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if !(0.0..1.0).contains(&residual_tolerance) {
             return Err(PyValueError::new_err(format!(
@@ -108,6 +110,7 @@ impl PyPreparedNetwork {
             min_residual_flow,
             threads,
             reroute_all: false,
+            tie_seed,
         };
 
         // The first error from the progress callback (or a pending signal),
@@ -218,6 +221,7 @@ impl PyPreparedDisruption {
         detail=false,
         detail_paths=true,
         threads=None,
+        tie_seed=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn sweep<'py>(
@@ -232,6 +236,7 @@ impl PyPreparedDisruption {
         detail: bool,
         detail_paths: bool,
         threads: Option<usize>,
+        tie_seed: Option<u64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if threads == Some(0) {
             return Err(PyValueError::new_err("threads must be at least 1"));
@@ -255,6 +260,7 @@ impl PyPreparedDisruption {
             detail,
             detail_paths,
             threads,
+            tie_seed,
         };
         let network = &self.network;
         let paths = &self.paths;
@@ -481,6 +487,7 @@ fn allocate_ffi<'py>(
         None,
         true,
         false,
+        None,
     )
 }
 

@@ -38,6 +38,7 @@ def _assign_sequential(
     min_residual_flow: float = 0.0,
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
+    tie_seed: int | None = None,
 ) -> dict:
     """All-or-nothing sequential loading, optionally capacity-constrained.
 
@@ -64,6 +65,7 @@ def _assign_sequential(
         progress=progress or _log_round,
         include_paths=include_paths,
         index_paths=True,
+        tie_seed=tie_seed,
     )
     report = result["report"]
     paths = as_float64(result["od_flows"].select(path_columns(result["od_flows"])))

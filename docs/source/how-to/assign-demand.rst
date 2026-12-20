@@ -14,10 +14,13 @@ the assigned flow itself causes. For a solution where no traveller can
 improve their own cost by switching route, see :doc:`../explanation/equilibrium`.
 
 When two paths cost the same (to within ``1e-9``), the pair takes the one
-the shortest-path search reaches first, which depends on the order of the
-links in the network table. Where parallel links or routes tie, as parallel
-bus routes serving the same stops often do, all of a pair's flow goes to one
-of them; totals over the parallel links are unaffected.
+whose links come earlier in the network table: at each node, the way in over
+the lower link position wins. Where parallel links or routes tie, as
+parallel bus routes serving the same stops often do, all of a pair's flow
+goes to one of them; totals over the parallel links are unaffected. To see
+how much per-route flows depend on it, assign with a few values of
+``tie_seed``, which breaks ties by a random order of the links instead.
+Disruption rerouting breaks ties with the baseline's ``tie_seed``.
 
 Single OD pair
 --------------

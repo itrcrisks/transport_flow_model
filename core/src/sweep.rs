@@ -42,6 +42,9 @@ pub struct SweepSettings {
     pub detail_paths: bool,
     /// Threads; `None` uses one per core.
     pub threads: Option<usize>,
+    /// Break ties between equal-cost paths by a random link order from this
+    /// seed (see [`core::AllocationOptions::tie_seed`]).
+    pub tie_seed: Option<u64>,
 }
 
 /// Totals for one scenario.
@@ -229,6 +232,7 @@ fn evaluate(
         &failed_sorted,
         settings.capacity_constrained,
         settings.directed,
+        settings.tie_seed,
     );
 
     // Baseline paths through a changed link but no removed one keep their

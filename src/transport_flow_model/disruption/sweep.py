@@ -22,6 +22,7 @@ from transport_flow_model.disruption.engine import (
     _prepare_engine,
     _reroute_changed,
     _split_result,
+    _tie_seed,
     _with_path_attributes,
     _with_path_ids,
 )
@@ -47,6 +48,7 @@ def sweep(
     path_attributes: Sequence[str] = (),
     path_ids: str | None = None,
     threads: int | None = None,
+    tie_seed: int | None = None,
 ) -> SweepResult:
     """Evaluate many disruption scenarios in parallel, as summaries.
 
@@ -67,8 +69,8 @@ def sweep(
     ``scale``); with ``on_cost_change="keep"``, paths through such a link
     keep their route and are repriced.
 
-    ``on_cost_change``, ``capacity_constrained`` and ``directed`` are as for
-    :func:`disrupt`, as is rerouting at a congested baseline's
+    ``on_cost_change``, ``capacity_constrained``, ``directed`` and
+    ``tie_seed`` are as for :func:`disrupt`, as is rerouting at a congested baseline's
     ``congested_cost``.
 
     ``base`` must include paths. ``detail`` also returns each scenario's
@@ -103,6 +105,7 @@ def sweep(
         path_attributes=path_attributes,
         path_ids=path_ids,
         threads=threads,
+        tie_seed=tie_seed,
     )
     start = time.perf_counter()
     rows, results = run.evaluate(scenarios)
@@ -130,6 +133,7 @@ def sweep_iter(
     path_ids: str | None = None,
     chunk_size: int | None = None,
     threads: int | None = None,
+    tie_seed: int | None = None,
 ) -> Iterator[tuple[dict[str, Any], ScenarioResult]]:
     """:func:`sweep`, one scenario at a time: yields each scenario's summary
     row (a dict of the ``SweepResult.summary`` columns) and its
@@ -177,6 +181,7 @@ def sweep_iter(
         path_attributes=path_attributes,
         path_ids=path_ids,
         threads=threads,
+        tie_seed=tie_seed,
     )
     if run.level is None:
         raise ValueError(
@@ -213,6 +218,7 @@ class _Sweep:
         path_attributes: Sequence[str],
         path_ids: str | None,
         threads: int | None,
+        tie_seed: int | None,
     ):
         self.level = _detail_level(detail)
         if path_attributes and self.level != "full":
@@ -235,6 +241,7 @@ class _Sweep:
             skip_unaffected=skip_unaffected,
             detail=self.level,
             threads=threads,
+            tie_seed=_tie_seed(base, tie_seed),
         )
         self.summary_schema = pa.schema(
             [

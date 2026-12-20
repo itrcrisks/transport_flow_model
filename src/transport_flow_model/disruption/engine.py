@@ -104,6 +104,7 @@ def _prepare_engine(
     skip_unaffected: bool,
     detail: str | None,
     threads: int | None,
+    tie_seed: int | None = None,
 ) -> _Engine:
     """The Rust engine for ``base_paths`` on ``links``: the one place
     fixed-cost rerouting is computed (for :func:`disrupt`, :func:`sweep`
@@ -135,6 +136,7 @@ def _prepare_engine(
             "reroute_changed": reroute_changed,
             "skip_unaffected": skip_unaffected,
             "threads": threads,
+            "tie_seed": tie_seed,
         },
         detail=detail,
         base_flow=_base_flows(links),
@@ -527,6 +529,14 @@ def _directed(base: AssignmentResult, requested: bool | None) -> bool:
     if requested is not None:
         return bool(requested)
     return bool(base.method_options.get("directed", True))
+
+
+def _tie_seed(base: AssignmentResult, requested: int | None) -> int | None:
+    """The seed that breaks ties between equal-cost detours: as asked, or
+    the baseline's."""
+    if requested is not None:
+        return requested
+    return base.method_options.get("tie_seed")
 
 
 def _reroute_changed(on_cost_change: str) -> bool:

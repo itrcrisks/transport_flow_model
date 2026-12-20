@@ -156,6 +156,7 @@ class _MSAContext:
         "od",
         "paths",
         "prepared",
+        "tie_seed",
         "unassigned",
     )
 
@@ -168,7 +169,9 @@ class _MSAContext:
         distance_cost: float = 0.0,
         directed: bool = True,
         track_paths: bool = False,
+        tie_seed: int | None = None,
     ):
+        self.tie_seed = tie_seed
         self.links = network.to_table()
         # The allocator adds a link "flow" column to its link totals; each
         # pass must return its own load only, with background flow kept
@@ -213,6 +216,7 @@ class _MSAContext:
             directed=self.directed,
             include_paths=self.paths is not None,
             index_paths=True,
+            tie_seed=self.tie_seed,
         )
         if self.paths is not None:
             self.paths.add(result["od_flows"])
@@ -319,6 +323,7 @@ def _assign_msa(
     distance_cost: float = 0.0,
     directed: bool = True,
     min_path_share: float | None = None,
+    tie_seed: int | None = None,
 ) -> dict:
     """Method of successive averages: user equilibrium by averaged AON loads.
 
@@ -372,7 +377,7 @@ def _assign_msa(
     performed, the gap reached and which budget ran out. The result is still
     returned and still usable — a partly converged flow pattern is the right
     answer to a screening run — but at the default 50 passes SiouxFalls
-    reaches a gap of around 1.5e-2, two orders above the default target, and
+    reaches a gap of around 2e-2, two orders above the default target, and
     a caller who is not told that will read too much into the flows.
     ``max_iterations=1`` is all-or-nothing with no second pass to measure a
     gap against, so it warns that no gap was measured.
@@ -399,7 +404,7 @@ def _assign_msa(
     compare a pair's new cost with its mean baseline cost; short of
     equilibrium a pair's paths differ in cost, so a detour can undercut that
     mean and some losses come out negative. On SiouxFalls they are 1.6% of
-    the positive losses at a gap of 2e-2 and vanish by 4e-4.
+    the positive losses at a gap of 2e-2 and 0.02% at 4e-4.
     """
     if min_path_share is not None and not include_paths:
         raise ValueError("min_path_share needs include_paths=True")
@@ -410,6 +415,7 @@ def _assign_msa(
         distance_cost=distance_cost,
         directed=directed,
         track_paths=include_paths,
+        tie_seed=tie_seed,
     )
     gap_history: list[float] = []
     iterate = None
