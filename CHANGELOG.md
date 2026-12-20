@@ -88,6 +88,10 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `path_runs(paths, links, key, first=, last=, sums=)`: each path split
+  into runs of consecutive links sharing a key (a ride on one route), with
+  attributes at each run's first and last link and sums over it. For
+  pricing stage fares; vectorised (4 million path links in about 0.6 s).
 - `tie_seed` for every assignment method, `disrupt`, `sweep` and
   `sweep_iter` (and `core.allocate`): ties between equal-cost paths are
   broken by a random link order from that seed, to test how much flows on

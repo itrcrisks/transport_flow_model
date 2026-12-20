@@ -232,6 +232,122 @@ def sum_link_attributes(
     return paths
 
 
+def path_runs(
+    paths: pa.Table,
+    links: pa.Table,
+    key: str,
+    *,
+    first: Sequence[str] = (),
+    last: Sequence[str] = (),
+    sums: Sequence[str] = (),
+) -> pa.Table:
+    """Split each path into runs of consecutive links that share a ``key``.
+
+    A run is a stretch of a path over links with the same non-null value of
+    the link column ``key``, such as a ride on one bus route between
+    boarding and alighting (``key="route_id"``). A link whose ``key`` is
+    null (a walk, a boarding link) ends a run and is in none. This is what
+    pricing fares that are not additive over links needs: a stage fare
+    depends on where a ride starts and ends, not on its links one by one.
+
+    Parameters
+    ----------
+    paths : pyarrow.Table
+        A path table with ``link_path`` (link ids) or ``link_index_path``
+        (link positions), as ``AssignmentResult.paths``.
+    links : pyarrow.Table
+        The link table, with ``link_id``, ``key`` and the attribute columns.
+    key : str
+        The link column that defines runs.
+    first, last : sequence of str
+        Link columns to report at the first and at the last link of each
+        run, as ``first_<name>`` and ``last_<name>``; any type.
+    sums : sequence of str
+        Numeric link columns to sum over each run's links (nulls count as
+        zero), under their own names.
+
+    Returns one row per run, in path order and then run order:
+    ``path_row`` (the row of ``paths``), ``run`` (its order within the
+    path, from 0), ``key``'s value, ``links`` (how many), then the
+    ``first_``, ``last_`` and summed columns. Join it to ``paths`` on
+    ``path_row`` for the OD pair and flow.
+
+    >>> import pyarrow as pa
+    >>> links = pa.table(
+    ...     {
+    ...         "link_id": ["walk", "b1", "b2", "b3", "x"],
+    ...         "route_id": [None, "42", "42", "77", None],
+    ...         "stage_from": [None, 1, 2, 5, None],
+    ...         "stage_to": [None, 2, 3, 6, None],
+    ...         "minutes": [5.0, 3.0, 4.0, 6.0, 1.0],
+    ...     }
+    ... )
+    >>> paths = pa.table({"link_path": [["walk", "b1", "b2", "x", "b3"]]})
+    >>> runs = path_runs(
+    ...     paths, links, "route_id",
+    ...     first=["stage_from"], last=["stage_to"], sums=["minutes"],
+    ... )
+    >>> runs.to_pylist()  # doctest: +NORMALIZE_WHITESPACE
+    [{'path_row': 0, 'run': 0, 'route_id': '42', 'links': 2,
+      'first_stage_from': 1, 'last_stage_to': 3, 'minutes': 7.0},
+     {'path_row': 0, 'run': 1, 'route_id': '77', 'links': 1,
+      'first_stage_from': 5, 'last_stage_to': 6, 'minutes': 6.0}]
+    """
+    names = [key, *first, *last, *sums]
+    missing = [name for name in names if name not in links.column_names]
+    if missing:
+        raise ValueError(f"columns not in the link table: {missing}")
+    positions, rows = path_link_positions(paths, links)
+    codes = pc.dictionary_encode(links[key].combine_chunks()).indices
+    code = np.asarray(pc.fill_null(codes, -1), dtype=np.int64)[positions]
+    # Links on a run, and where each run starts: a keyed link whose path or
+    # key differs from the link before it.
+    keyed = code >= 0
+    previous_differs = np.ones(positions.size, dtype=bool)
+    if positions.size:
+        previous_differs[1:] = (rows[1:] != rows[:-1]) | (code[1:] != code[:-1])
+    starts = np.flatnonzero(keyed & previous_differs)
+    # Each run's links, as the keyed links from its start up to the next start.
+    on_run = np.flatnonzero(keyed)
+    run_of = np.searchsorted(starts, on_run, side="right") - 1
+    counts = np.bincount(run_of, minlength=starts.size)
+    ends = starts + counts - 1  # runs are contiguous: keyed, same path and key
+    path_row = rows[starts]
+    # Order within each path: count from each path's first run.
+    index = np.arange(starts.size)
+    new_path = np.ones(starts.size, dtype=bool)
+    new_path[1:] = path_row[1:] != path_row[:-1]
+    run = index - np.maximum.accumulate(np.where(new_path, index, 0))
+    columns = {
+        "path_row": pa.array(path_row, pa.int64()),
+        "run": pa.array(run, pa.int64()),
+        key: links[key].take(pa.array(positions[starts], pa.int64())),
+        "links": pa.array(counts, pa.int64()),
+    }
+    for name in first:
+        columns[f"first_{name}"] = links[name].take(
+            pa.array(positions[starts], pa.int64())
+        )
+    for name in last:
+        columns[f"last_{name}"] = links[name].take(
+            pa.array(positions[ends], pa.int64())
+        )
+    for name in sums:
+        values = np.asarray(
+            pc.fill_null(pc.cast(links[name], pa.float64()), 0.0).to_numpy(
+                zero_copy_only=False
+            ),
+            dtype=float,
+        )
+        columns[name] = pa.array(
+            np.bincount(
+                run_of, weights=values[positions[on_run]], minlength=starts.size
+            ),
+            pa.float64(),
+        )
+    return pa.table(columns)
+
+
 class LinkPathIndex:
     """Which rows of a path table use each link.
 

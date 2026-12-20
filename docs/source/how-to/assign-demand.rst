@@ -155,3 +155,32 @@ exact, since all of a pair's paths and any remainder are scaled alike.
 :func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
 split their rerouted, repriced, isolated and per-pair loss tables by the same
 classes when the baseline has them; their summaries stay totals.
+
+Split paths into rides
+----------------------
+
+Some costs are not sums over links. A stage fare depends on where a bus ride
+starts and ends; a boarding charge applies once per ride.
+:func:`~transport_flow_model.path_runs` splits each path into runs of
+consecutive links that share a key, such as ``route_id``, with any link
+attribute at the first and last link of each run and any attribute summed
+over it. Links whose key is null (walks, boarding and alighting links) end a
+run:
+
+>>> import pyarrow as pa
+>>> from transport_flow_model import path_runs
+>>> rides = pa.table(
+...     {
+...         "link_id": ["walk", "b1", "b2", "b3"],
+...         "route_id": [None, "42", "42", "77"],
+...         "stage_from": [None, 1, 2, 5],
+...         "stage_to": [None, 2, 3, 6],
+...     }
+... )
+>>> journey = pa.table({"link_path": [["walk", "b1", "b2", "b3"]]})
+>>> runs = path_runs(journey, rides, "route_id", first=["stage_from"], last=["stage_to"])
+>>> runs.select(["route_id", "first_stage_from", "last_stage_to"]).to_pylist()
+[{'route_id': '42', 'first_stage_from': 1, 'last_stage_to': 3}, {'route_id': '77', 'first_stage_from': 5, 'last_stage_to': 6}]
+
+Join the runs to a fare table on route and stages, sum by ``path_row``, and
+join that to ``paths``.
