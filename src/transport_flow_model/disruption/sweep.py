@@ -16,6 +16,7 @@ from transport_flow_model.disruption.engine import (
     _hard_capacity,
     _links_with_base_flow,
     _pair_level_paths,
+    _paths_by_id,
     _reroute_changed,
     _run_engine,
     _split_result,
@@ -41,6 +42,7 @@ def sweep(
     skip_unaffected: bool = True,
     detail: bool = False,
     path_attributes: Sequence[str] = (),
+    path_ids: str | None = None,
     threads: int | None = None,
 ) -> SweepResult:
     """Evaluate many disruption scenarios in parallel, as summaries.
@@ -69,7 +71,10 @@ def sweep(
     ``base`` must include paths. With ``detail=True`` each scenario's tables
     are returned too, as :class:`ScenarioResult`, and ``path_attributes``
     names link columns to sum along their rerouted and repriced paths, with
-    the scenario's changes to those columns applied.
+    the scenario's changes to those columns applied. ``path_ids`` sets how the
+    rerouted and repriced paths name links: ``"id"`` (``link_path``) or
+    ``"index"`` (``link_index_path``, link positions); by default, as the
+    baseline's paths do.
     """
     if path_attributes and not detail:
         raise ValueError("path_attributes needs detail=True")
@@ -78,6 +83,7 @@ def sweep(
         raise ValueError("base assignment must include paths (include_paths=True)")
     links = _links_with_base_flow(network, base)
     base_paths, shares, by_id = _pair_level_paths(base, links)
+    by_id = _paths_by_id(path_ids, by_id)
     run = _run_engine(
         links,
         base_paths,

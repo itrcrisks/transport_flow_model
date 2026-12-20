@@ -88,6 +88,8 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `disrupt` and `sweep` take `path_ids="id" | "index"` to choose how
+  rerouted and repriced paths name links, whatever the baseline used.
 - `ScenarioResult.flow_array()`: the scenario's flow on every link, in
   network link order, without building the link table; `link_flow_changes`
   gains `link_index` (each link's position in the network link table).

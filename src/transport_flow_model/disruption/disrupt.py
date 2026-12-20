@@ -14,6 +14,7 @@ from transport_flow_model.disruption.engine import (
     _hard_capacity,
     _links_with_base_flow,
     _pair_level_paths,
+    _paths_by_id,
     _reroute_changed,
     _resolve_changes,
     _run_engine,
@@ -41,6 +42,7 @@ def disrupt(
     directed: bool | None = None,
     skip_unaffected: bool = True,
     path_attributes: Sequence[str] = (),
+    path_ids: str | None = None,
 ) -> DisruptionResults:
     """Evaluate disruption scenarios against a baseline assignment.
 
@@ -85,7 +87,10 @@ def disrupt(
     links carry no baseline flow are skipped and listed in
     ``DisruptionResults.skipped``. ``path_attributes`` names link columns to
     sum along the rerouted and repriced paths, as for
-    :func:`~transport_flow_model.assign`.
+    :func:`~transport_flow_model.assign`. ``path_ids`` sets how the
+    rerouted and repriced paths name links: ``"id"`` (``link_path``) or
+    ``"index"`` (``link_index_path``, link positions); by default, as the
+    baseline's paths do.
     """
     start = time.perf_counter()
     if base.paths is None:
@@ -97,6 +102,7 @@ def disrupt(
     directed = _directed(base, directed)
     links = _links_with_base_flow(network, base)
     base_paths, shares, by_id = _pair_level_paths(base, links)
+    by_id = _paths_by_id(path_ids, by_id)
     reassigner = None
     if reroute == "reassign":
         options = {**base.method_options, "directed": directed}

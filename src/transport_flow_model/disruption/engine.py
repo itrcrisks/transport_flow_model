@@ -258,6 +258,16 @@ def _pair_level_paths(
     return merge_paths(paths, drop=base.classes), shares, by_id
 
 
+def _paths_by_id(path_ids: str | None, baseline_by_id: bool) -> bool:
+    """Whether results name links by id: as ``path_ids`` asks, or as the
+    baseline did."""
+    if path_ids is None:
+        return baseline_by_id
+    if path_ids not in ("id", "index"):
+        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
+    return path_ids == "id"
+
+
 def _with_path_ids(result: ScenarioResult, links: pa.Table) -> ScenarioResult:
     """``result`` with its paths naming links by id, as the baseline did."""
     return dataclasses.replace(
