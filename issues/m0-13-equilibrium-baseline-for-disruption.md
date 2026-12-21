@@ -1,3 +1,16 @@
+## Status
+
+**Done for MSA** (branch `feat/allocation-cost`). `assign(..., "msa",
+include_paths=True)` returns the exact path split of the averaged flows:
+with step `1/k` the flows are the plain average of the all-or-nothing
+passes, so summing each pass's paths and dividing by the number of passes
+reproduces the link flows. `disrupt` and `sweep` reroute from it at the
+congested link costs, held fixed, without hard capacities. This is option 1
+in spirit (path flows from the method itself) without a bush-based method.
+Frank-Wolfe with a line search would need the same bookkeeping with
+per-pass weights; option 3 (re-solving from link flows) remains open for
+methods that cannot track paths.
+
 ## Context
 `disrupt()` needs a baseline assignment that carries `paths`: it finds the flows whose
 baseline path uses a failed link and reroutes those. `PreparedDisruption` is built from

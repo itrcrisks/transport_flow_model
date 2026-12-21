@@ -13,6 +13,52 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `disrupt(..., reroute="reassign")` re-runs a `"congestion"` or `"msa"`
+  baseline's own method and options for the trips that used a removed link,
+  with the other trips' flow as background, so detours congest the links
+  they take. Each `ScenarioResult` gains `spillover` (per OD pair that kept
+  its paths: the change in its cost, summed as `spillover_loss`) and
+  `summary()` a `spillover_loss` column. Pairs with no route left are
+  isolated beforehand. Removals only; `reroute="fixed"` stays the default.
+- `"msa"` takes background flow (`background=` or a `background_flow` link
+  column), which enters its congested costs.
+
+- `assign(..., "msa", include_paths=True)` returns path flows: the exact
+  split of the averaged link flows over the paths its all-or-nothing passes
+  used (each pass's paths summed, divided by the passes averaged), priced at
+  the final congested costs. An `"msa"` result is therefore a `disrupt` and
+  `sweep` baseline (issue m0-13). `path_ids="index"` and `min_path_share`
+  (drop paths below that share of their pair's flow, moving it to the pair's
+  other paths, reported in `report`) apply. Passes run without writing
+  paths when `include_paths` is off.
+
+- `"congestion"` takes `slices=[...]` to load demand in fixed fractions,
+  each loaded in rounds before the next (incremental assignment), and the
+  options and outputs of `"sequential"`: `max_rounds`, `residual_tolerance`,
+  `min_residual_flow`, `threads`, `progress`, `path_ids`, `background=`,
+  unassigned `reason`s and `rounds` (with a `slice` column).
+  `saturation_share` and `saturation_flow` make nearly full links
+  unattractive. `core.PreparedNetwork.set_flows` replaces a prepared
+  network's existing link flows.
+
+- Congested baselines for disruption. `"congestion"` and `"msa"` results
+  carry `congested_cost` and `congested_time` in `link_flows`, the cost
+  model at the final flows, and `"congestion"` prices its paths at those
+  costs. `disrupt` and `sweep` reroute from such a baseline at its congested
+  costs, held fixed, with scenario cost changes on top.
+
+- Link cost models (`transport_flow_model.cost_models`): `LinkCostModel`,
+  the interface congestion-responsive methods call (`cost(flows)`,
+  `time(flows)`); `GeneralisedCost`, a value of time times a travel-time
+  curve (`BPR`, `Conical`, `SpeedFlow`) on links that congest, plus cost per
+  km and fixed charges, with fixed costs on links that do not congest and an
+  explicit `period_hours` (it is also a `CostFunction`, so `"msa"` takes
+  it); `Li2026GB`, the Li et al. (2026) Great Britain road costs; and
+  `as_cost_model` for any `CostFunction`. `"congestion"` takes
+  `cost_model=`, defaulting to `Li2026GB` for `vehicle_type` as before.
+  `SpeedFlow.from_table(..., missing_curves="flat")` leaves links without a
+  curve, for networks where only some links congest.
+
 - Demand classes: `assign(..., classes=["purpose", ...])` routes each OD pair
   on its total over the named demand columns and returns `paths` and
   `unassigned` split by class, in proportion to each pair's demand in each
@@ -116,6 +162,20 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- `"congestion"` runs each round in the Rust allocator (parallel, without
+  the GIL) instead of Python loops: 2.3x faster on the Northern Ireland
+  example with identical link flows. With a `cost_model` it loads until all
+  demand fits or nothing more does (bounded by `max_rounds`); without one it
+  is the Li et al. (2026) model as before (5 rounds, the 1% / one-vehicle
+  saturation penalty). Paths have one row per OD pair and path, priced at
+  the final congested costs, and skims come from them. `max_iterations`
+  stays as that model's name for `max_rounds`; `iterations` counts rounds
+  that ran.
+- `disrupt` and `sweep` default `capacity_constrained` to how the baseline
+  read capacity: the baseline's own `capacity_constrained` option when it was
+  assigned with one, never a hard limit for `"msa"`, and otherwise a hard
+  limit as before. A baseline assigned with `capacity_constrained=False` is
+  now rerouted without hard limits unless asked.
 - **Result tables are always `float64`.** Path, rerouted, repriced and loss
   tables, unassigned and isolated demand, skims and link flows carry `flow`,
   `cost` and `value` as `float64` whatever the values. They used to be cast

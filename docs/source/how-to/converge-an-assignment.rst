@@ -101,3 +101,33 @@ describes a run nobody performed.
 
 >>> f"{relative_gap(network, demand, conical_result):.3e}"
 '7.773e-02'
+
+Price time, distance and charges
+--------------------------------
+
+Routes often minimise a generalised cost rather than time alone: time
+valued in money, plus a cost per kilometre and any tolls.
+:class:`~transport_flow_model.GeneralisedCost` wraps any travel-time curve
+that way, on the links that congest; links that do not (public transport
+whose cost already holds fares and waits, say) keep a fixed cost. It is a
+cost function in its own right, so ``"msa"`` and
+:func:`~transport_flow_model.relative_gap` take it directly:
+
+>>> from transport_flow_model import BPR, GeneralisedCost
+>>> priced = GeneralisedCost.from_network(
+...     network, BPR.from_network(network), value_of_time=1.0
+... )
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore", category=UserWarning)
+...     priced_result = assign(
+...         network, demand, "msa", cost_function=priced, max_iterations=200
+...     )
+>>> f"{relative_gap(network, demand, priced_result, cost_function=priced):.3e}"
+'3.859e-03'
+
+Its ``value_of_time``, ``per_km`` (with a ``length`` column),
+``charge_column``, ``congested_column`` and ``period_hours`` set the prices,
+which links congest, and the length of the modelled period (the travel-time
+curve sees flow per hour). ``"congestion"`` takes the same model as
+``cost_model=``.
+

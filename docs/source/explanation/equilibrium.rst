@@ -101,15 +101,21 @@ independent check: a converged run's objective should sit just above the
 published best-known value. The 743-pass run above lands **0.167%** over
 ``datasets.BEST_KNOWN["siouxfalls"]``, which is what a gap of 1e-3 buys.
 
-Why an equilibrium has no paths
--------------------------------
+Paths of an equilibrium
+-----------------------
 
-``paths`` is always ``None`` for an equilibrium result. An equilibrium is an
-average of many all-or-nothing solutions and has no single path per OD pair,
-so ``include_paths=True`` raises rather than returning the last pass's
-paths, which would describe a different and much worse solution than the
-flows beside them.
+An equilibrium splits each OD pair's demand over several paths, all costing
+the same at the equilibrium flows. MSA records them exactly: with step
+``1/k``, its flows after ``m`` passes are the plain average of those passes'
+all-or-nothing loads, so a path's flow is the pair's demand times the share
+of passes that used it. ``assign(..., "msa", include_paths=True)`` returns
+that split, which adds up to the link flows exactly, priced at the final
+congested costs.
 
-The practical consequence is that an MSA result cannot yet serve as a
-:func:`~transport_flow_model.disrupt` baseline, since rerouting needs to
-know which paths used a failed link.
+That makes an MSA result a :func:`~transport_flow_model.disrupt` baseline:
+rerouting finds the paths a failed link carried and reroutes their flow at
+the congested costs, held fixed. Converge well first. A pair's loss is
+measured against its mean baseline cost; short of equilibrium its paths
+still differ in cost, so a detour can undercut that mean and a few losses
+come out negative (on SiouxFalls, 1.6% of the positive losses at a gap of
+2e-2, nothing by 4e-4).

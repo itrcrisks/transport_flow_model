@@ -74,7 +74,7 @@ def test_background_is_checked(demand):
     with pytest.raises(ValueError, match="not both"):
         assign(Network(_links(background_flow=[1.0, 0.0])), demand, background=first)
     with pytest.raises(NotImplementedError, match="sequential"):
-        assign(Network(_links()), demand, "msa", background=first)
+        assign(Network(_links()), demand, "fw", background=first)
 
 
 def test_disruption_keeps_background_in_place(demand):
@@ -87,3 +87,45 @@ def test_disruption_keeps_background_in_place(demand):
     assert result.isolated["value"].to_pylist() == [4.0]
     flows = result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
     assert flows == {"short": 10.0, "long": 0.0}
+
+
+def test_msa_background_enters_the_costs():
+    # One link from A to B congests (BPR); a parallel one has a fixed cost 3.
+    # With 6 trips already on the congested link, new trips see it at
+    # 1 * (1 + 6 / 4) = 2.5 before they load anything.
+    links = pd.DataFrame(
+        {
+            "edge_from": ["A", "A"],
+            "edge_to": ["B", "B"],
+            "edge_id": ["busy", "fixed"],
+            "cost": [1.0, 3.0],
+            "capacity": [4.0, 1e9],
+            "alpha": [1.0, 0.0],
+            "beta": [1.0, 1.0],
+        }
+    )
+    demand = Demand(
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [4.0]})
+    )
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        free = assign(Network(links), demand, "msa", max_iterations=400)
+        loaded = assign(
+            Network(links.assign(background_flow=[6.0, 0.0])),
+            demand,
+            "msa",
+            max_iterations=400,
+        )
+    on_busy = lambda r: r.link_flows.to_pandas().set_index("edge_id")[
+        "assigned_flow" if "assigned_flow" in r.link_flows.column_names else "flow"
+    ]["busy"]
+    # Alone, all 4 fit on the busy link (cost 2 at 4 trips < 3).
+    assert on_busy(free) == pytest.approx(4.0, abs=0.05)
+    # Behind 6 background trips, the busy link only takes trips while its
+    # cost stays below 3: 1 + (6 + x) / 4 = 3 at x = 2.
+    assert on_busy(loaded) == pytest.approx(2.0, abs=0.05)
+    flows = loaded.link_flows.to_pandas().set_index("edge_id")
+    assert flows.loc["busy", "background_flow"] == 6.0
+    assert flows.loc["busy", "congested_cost"] == pytest.approx(3.0, abs=0.02)

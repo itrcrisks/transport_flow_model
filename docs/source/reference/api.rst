@@ -36,6 +36,12 @@ Cost functions
 .. automodule:: transport_flow_model.costs
    :members:
 
+Link cost models
+----------------
+
+.. automodule:: transport_flow_model.cost_models
+   :members:
+
 Convergence
 -----------
 

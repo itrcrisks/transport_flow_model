@@ -829,6 +829,32 @@ impl PreparedNetwork {
         Ok(())
     }
 
+    /// Replace every link's existing flow, in network link order: the flow
+    /// already on a link, which capacity-constrained allocation counts as
+    /// capacity taken. Each value must be finite and non-negative.
+    pub fn set_flows(&mut self, flows: &[f64]) -> Result<(), String> {
+        if flows.len() != self.edges.len() {
+            return Err(format!(
+                "flows has {} entries but the network has {} links",
+                flows.len(),
+                self.edges.len()
+            ));
+        }
+        if let Some((index, flow)) = flows
+            .iter()
+            .enumerate()
+            .find(|(_, flow)| !(flow.is_finite() && **flow >= 0.0))
+        {
+            return Err(format!(
+                "flows[{index}] is {flow}; flows must be finite and non-negative"
+            ));
+        }
+        for (edge, flow) in self.edges.iter_mut().zip(flows) {
+            edge.flow = *flow;
+        }
+        Ok(())
+    }
+
     /// Run `body` against this network, then discard any node ids it
     /// interned from the call's own inputs.
     ///

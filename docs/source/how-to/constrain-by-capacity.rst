@@ -193,3 +193,55 @@ output.
 path in several rounds has one row. Paths with string link ids are written
 as ``large_string`` when they would pass the 2 GiB a ``string`` column can
 hold.
+
+Congestion and capacity together
+--------------------------------
+
+``"congestion"`` loads in rounds as ``"sequential"`` does, but recomputes
+link costs from the flow loaded so far before each round, with a link cost
+model such as :class:`~transport_flow_model.GeneralisedCost`. Busy roads get
+dearer as they fill, so later rounds spread onto other routes, and with
+``capacity_constrained`` links with hard limits still cannot be overfilled:
+
+>>> from transport_flow_model import BPR, GeneralisedCost
+>>> roads = Network.from_dataframe(
+...     pd.DataFrame(
+...         {
+...             "edge_from": ["A", "A"],
+...             "edge_to": ["B", "B"],
+...             "edge_id": ["fast", "slow"],
+...             "cost": [1.0, 1.8],
+...             "capacity": [4.0, 100.0],
+...             "alpha": [1.0, 0.0],
+...             "beta": [1.0, 1.0],
+...         }
+...     )
+... )
+>>> trips = Demand.from_dataframe(
+...     pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [8.0]})
+... )
+>>> priced = GeneralisedCost.from_network(roads, BPR.from_network(roads))
+>>> sliced = assign(
+...     roads,
+...     trips,
+...     "congestion",
+...     cost_model=priced,
+...     capacity_constrained=False,
+...     slices=[0.25] * 4,
+... )
+>>> sliced.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+{'fast': 4.0, 'slow': 4.0}
+
+Each quarter of the trips goes all-or-nothing at the costs the quarters
+before it left: the first two take ``fast``, whose cost rises from 1 to 1.5
+to 2.0; the last two then take ``slow`` at 1.8. Without slices all 8 trips
+would load at once, at the empty-network costs, onto ``fast``. Finer
+``slices`` come closer to the equilibrium ``"msa"`` finds.
+
+The result records ``congested_cost`` and ``congested_time`` per link, and
+prices its paths at them; :func:`~transport_flow_model.disrupt` reroutes at
+those costs. ``saturation_share`` and ``saturation_flow`` make links nearly
+at capacity unattractive in later rounds. Without a ``cost_model``,
+``"congestion"`` is the Li et al. (2026) Great Britain road model
+(:class:`~transport_flow_model.Li2026GB`).
+

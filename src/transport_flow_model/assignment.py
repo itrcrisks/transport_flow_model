@@ -14,20 +14,27 @@ Implemented methods
     (``capacity_constrained``, ``directed``). One pass, no equilibrium.
 
 ``"congestion"``
-    Iterative loading with legacy capacity penalties: each round loads the
-    remaining demand without capacity constraints, scales each OD flow by
-    the tightest remaining-capacity ratio on its path, then penalises
-    near-saturated links before rerouting the remainder. Options:
-    ``capacity_constrained``, ``directed``, ``max_iterations``,
-    ``vehicle_type``.
+    Loading in rounds with congested link costs recomputed between them,
+    from a :class:`~transport_flow_model.LinkCostModel` (``cost_model``),
+    optionally capacity-constrained and optionally in fixed demand slices
+    (incremental assignment). Each round is a ``"sequential"`` loading
+    round, with the same options and outputs. Without a cost model it is
+    the Li et al. (2026) Great Britain road model. Options:
+    ``cost_model``, ``capacity_constrained``, ``directed``, ``max_rounds``,
+    ``slices``, ``saturation_share``, ``saturation_flow``,
+    ``residual_tolerance``, ``min_residual_flow``, ``threads``,
+    ``progress``, ``path_ids``, ``vehicle_type`` and ``max_iterations``
+    (for the Li et al. model).
 
 ``"msa"``
     Method of successive averages: a user-equilibrium method that averages
     repeated all-or-nothing loads at congested costs with step ``1/k``.
     Options: ``max_iterations``, ``target_gap``, ``time_limit_s``,
-    ``cost_function``, ``distance_cost``, ``directed``. It reports a gap
-    trajectory, gets each gap free from the next all-or-nothing pass, and
-    never returns per-OD paths. Stopping short of ``target_gap`` warns with
+    ``cost_function``, ``distance_cost``, ``directed``, ``path_ids``,
+    ``min_path_share``. It reports a gap trajectory, gets each gap free from
+    the next all-or-nothing pass, and with ``include_paths`` returns the
+    exact path split of its averaged flows, so it can be a disruption
+    baseline. Stopping short of ``target_gap`` warns with
     :class:`~transport_flow_model.ConvergenceWarning` rather than failing.
 
 ``"fw"``, ``"bfw"``, ``"staq"``
@@ -53,121 +60,30 @@ from transport_flow_model import core
 from transport_flow_model.classes import (
     check_classes,
     class_shares,
+    collapse_classes,
     pair_totals,
     split_by_class,
 )
 from transport_flow_model.convergence import ConvergenceWarning
+from transport_flow_model.cost_models import Li2026GB, LinkCostModel, as_cost_model
 from transport_flow_model.costs import BPR, CostFunction
 from transport_flow_model.demand import Demand
 from transport_flow_model.network import Network
-from transport_flow_model.paths import path_columns, sum_link_attributes
+from transport_flow_model.paths import (
+    INDEX_PATH,
+    path_columns,
+    paths_to_ids,
+    sum_link_attributes,
+)
 
 logger = logging.getLogger(__name__)
 
 #: Columns of the per-path table (``AssignmentResult.paths``).
 PATH_COLUMNS = ("origin_id", "destination_id", "flow", "edge_path", "cost")
-LEGACY_MILE_TO_KM = 1.60934
-LEGACY_FUEL_PRICE_GBP_PER_LITRE = 1.4
-LEGACY_COST_EPSILON = 1.0e-6
+#: Below this, remaining demand and capacity count as zero in ``"congestion"``.
 LEGACY_CAPACITY_EPSILON = 1.0e-9
+#: Cost given to nearly full links in ``"congestion"`` so routes avoid them.
 LEGACY_SATURATED_EDGE_PENALTY = 1.0e18
-
-LEGACY_VALUE_OF_TIME = {
-    "car": 21.41,
-    "lgv": 16.87,
-    "ogv": 20.35,
-    "psv": 13.15,
-    "rail": 38.28,
-}
-LEGACY_FUEL_LITRE_PER_KM = {
-    "car": (0.46693, 0.08257, -0.00088, 0.000006),
-    "lgv": (0.40392, 0.15318, -0.00467, 0.000033),
-    "ogv": (4.18094, 0.21864, -0.00298, 0.000023),
-    "psv": (3.36019, 0.29525, -0.00321, 0.000024),
-}
-LEGACY_NON_FUEL_PENCE_PER_KM = {
-    "car": (6.885, 188.486),
-    "lgv": (10.001, 65.321),
-    "ogv": (13.709, 535.418),
-    "psv": (42.233, 962.974),
-}
-LEGACY_SPEED_REDUCTION = {
-    "M": 0.033,
-    "A_dual": 0.033,
-    "A_single": 0.05,
-    "B": 0.05,
-    "B_dual": 0.05,
-    "B_single": 0.05,
-}
-
-
-def _legacy_congestion_costs(
-    links: pa.Table, flows: np.ndarray, vehicle_type: str
-) -> np.ndarray:
-    """Calculate legacy speed, time, operating, and toll costs per link."""
-    if vehicle_type not in LEGACY_VALUE_OF_TIME:
-        supported = ", ".join(LEGACY_VALUE_OF_TIME)
-        raise ValueError(f"vehicle_type must be one of: {supported}")
-
-    required_columns = {
-        "length_mile",
-        "initial_flow_speeds",
-        "min_flow_speeds",
-        "breakpoint_flows",
-        "combined_label",
-    }
-    missing = sorted(required_columns - set(links.column_names))
-    if missing:
-        raise ValueError(
-            f"Legacy congestion assignment requires link columns: {', '.join(missing)}"
-        )
-
-    def float_column(name: str) -> np.ndarray:
-        return pc.cast(links[name], pa.float64()).to_numpy(zero_copy_only=False)
-
-    labels = links["combined_label"].to_pylist()
-    reduction_factors = np.fromiter(
-        (LEGACY_SPEED_REDUCTION.get(label, 0.0) for label in labels),
-        dtype="float64",
-        count=links.num_rows,
-    )
-    initial_speeds = float_column("initial_flow_speeds")
-    minimum_speeds = float_column("min_flow_speeds")
-    breakpoints = float_column("breakpoint_flows")
-    flow_per_hour = np.asarray(flows, dtype="float64") / 24.0
-    excess_flow = np.maximum(flow_per_hour - breakpoints, 0.0)
-    speeds = np.maximum(
-        initial_speeds - reduction_factors * excess_flow, minimum_speeds
-    )
-
-    distance_miles = float_column("length_mile")
-    distance_km = distance_miles * LEGACY_MILE_TO_KM
-    time_hours = distance_miles / np.maximum(speeds, LEGACY_COST_EPSILON)
-    speed_kmph = distance_km / np.maximum(time_hours, LEGACY_COST_EPSILON)
-
-    occupancy = 1.06 if vehicle_type == "car" else 1.0
-    time_cost = time_hours * LEGACY_VALUE_OF_TIME[vehicle_type] * occupancy
-    operating_cost = np.zeros(links.num_rows, dtype="float64")
-    if vehicle_type in ("car", "lgv", "ogv"):
-        a, b, c, d = LEGACY_FUEL_LITRE_PER_KM[vehicle_type]
-        fuel_litres_per_km = (
-            a / np.maximum(speed_kmph, LEGACY_COST_EPSILON)
-            + b
-            + c * speed_kmph
-            + d * speed_kmph**2
-        )
-        fuel_cost_per_km = fuel_litres_per_km * LEGACY_FUEL_PRICE_GBP_PER_LITRE
-        non_fuel_a, non_fuel_b = LEGACY_NON_FUEL_PENCE_PER_KM[vehicle_type]
-        non_fuel_cost_per_km = (
-            non_fuel_a + non_fuel_b / np.maximum(speed_kmph, LEGACY_COST_EPSILON)
-        ) / 100.0
-        operating_cost = (fuel_cost_per_km + non_fuel_cost_per_km) * distance_km
-
-    if "average_toll_cost" in links.column_names:
-        toll_cost = float_column("average_toll_cost")
-    else:
-        toll_cost = np.zeros(links.num_rows, dtype="float64")
-    return time_cost + operating_cost + toll_cost
 
 
 @dataclass(frozen=True)
@@ -292,8 +208,9 @@ def assign(
         Assignment method name; see :data:`METHODS` for what is available.
         ``"sequential"`` and ``"msa"`` are implemented.
     include_paths : bool
-        Also return per-path detail (costs memory on large problems). An
-        equilibrium method has no single path per OD pair and rejects it.
+        Also return per-path detail (costs memory on large problems). For
+        ``"msa"`` this is the exact split of its averaged flows over the
+        paths its passes used.
     path_attributes : sequence of str
         Link columns (such as ``"time_min"`` or ``"length_km"``) to sum
         along each path, as extra ``paths`` columns of the same name; see
@@ -303,7 +220,7 @@ def assign(
         A previous result whose link flows are already on the network (for
         example trips of another kind assigned first). They take up
         capacity, and are returned separately from the flow assigned now;
-        see below. ``"sequential"`` only.
+        see below. ``"sequential"``, ``"congestion"`` and ``"msa"``.
     classes : sequence of str
         Demand columns that classify trips, such as ``"purpose"`` or
         ``"mode"``, without changing how they are routed. Each OD pair is
@@ -330,8 +247,9 @@ def assign(
     as ``background``, counts as capacity taken: capacity-constrained
     assignment only loads what fits in the rest. ``link_flows`` then holds
     ``background_flow``, ``assigned_flow`` (this assignment's) and ``flow``
-    (their sum); without background flow it holds ``flow`` only. Only
-    ``"sequential"`` takes background flow.
+    (their sum); without background flow it holds ``flow`` only. For
+    ``"msa"`` background flow enters the congested costs; capacity is not a
+    hard limit there.
     """
     try:
         backend = METHODS[method]
@@ -349,9 +267,10 @@ def assign(
     background_flow = _background_flow(network, background)
     run_network = network
     if background_flow is not None:
-        if method != "sequential":
+        if method not in ("sequential", "congestion", "msa"):
             raise NotImplementedError(
-                f"background flow is only supported by the sequential method, not {method!r}"
+                "background flow is only supported by the sequential, congestion "
+                f"and msa methods, not {method!r}"
             )
         table = network.to_table()
         table = table.drop_columns(
@@ -514,6 +433,9 @@ ROUND_COLUMNS = (
 
 
 def _rounds_table(rounds: list[dict[str, Any]]) -> pa.Table:
+    columns = list(ROUND_COLUMNS)
+    if rounds and "slice" in rounds[0]:
+        columns.insert(1, "slice")
     return pa.table(
         {
             column: pa.array(
@@ -522,7 +444,7 @@ def _rounds_table(rounds: list[dict[str, Any]]) -> pa.Table:
                 if column in ("flow_pending", "flow_loaded", "seconds")
                 else pa.int64(),
             )
-            for column in ROUND_COLUMNS
+            for column in columns
         }
     )
 
@@ -550,15 +472,49 @@ def _assign_congestion(
     include_paths: bool = False,
     capacity_constrained: bool = True,
     directed: bool = False,
-    max_iterations: int = 5,
+    cost_model: LinkCostModel | CostFunction | None = None,
     vehicle_type: str = "car",
+    max_rounds: int | None = None,
+    max_iterations: int | None = None,
+    slices: Sequence[float] | None = None,
+    saturation_share: float | None = None,
+    saturation_flow: float | None = None,
+    residual_tolerance: float = 0.0,
+    min_residual_flow: float = 0.0,
+    threads: int | None = None,
+    progress: Callable[[dict[str, Any]], object] | None = None,
+    path_ids: str = "id",
 ) -> dict:
-    """Iteratively load remaining demand with legacy capacity penalties.
+    """Load demand in rounds, recomputing congested link costs between them.
 
-    Each round assigns all remaining OD demand without capacity constraints, then
-    scales each OD flow by the tightest remaining-capacity ratio along its path.
-    Near-saturated links are penalized before costs and routes are recalculated for
-    the residual demand. Links need the legacy speed (mph) and length fields (miles).
+    Each round prices the links with ``cost_model`` at the flow loaded so
+    far, routes the demand still pending on least-cost paths, and loads it:
+    with ``capacity_constrained``, each pair scaled down by the tightest
+    remaining capacity on its path, the rest pending for the next round.
+    Rounds go on until all demand is loaded, nothing more fits, or
+    ``max_rounds`` is reached. Each round is one loading round of the
+    ``"sequential"`` allocator, so its options (``residual_tolerance``,
+    ``min_residual_flow``, ``threads``, ``progress``, ``path_ids``) and
+    outputs (unassigned ``reason``, ``rounds``) are the same.
+
+    ``slices`` loads demand in fixed fractions instead of all at once, for
+    example ``[0.4, 0.3, 0.2, 0.1]``: each slice is loaded in rounds, as
+    above, before the next, so later slices see the congestion of earlier
+    ones (incremental assignment). ``max_rounds`` then bounds the rounds of
+    each slice.
+
+    ``saturation_share`` and ``saturation_flow`` make links nearly full
+    unattractive: a link whose remaining capacity is below that share of
+    its capacity, or below that flow, costs
+    :data:`LEGACY_SATURATED_EDGE_PENALTY` in the next round.
+
+    ``cost_model`` is a :class:`~transport_flow_model.LinkCostModel` or a
+    :class:`~transport_flow_model.CostFunction`. Without one, the method is
+    the Li et al. (2026) Great Britain road model:
+    :class:`~transport_flow_model.Li2026GB` costs for ``vehicle_type``,
+    daily flows, at most 5 rounds, and links nearly full below 1% or one
+    vehicle of remaining capacity (``max_iterations`` is that model's name
+    for ``max_rounds``).
 
     Citation:
     Li, Y., Pant, R., Russell, T., Thomas, F., Hall, J. W., Oldham, P., ... & Young, P. J.
@@ -566,262 +522,274 @@ def _assign_congestion(
     (1953 - 2024) in Great Britain. Transportation Research Part D: Transport and Environment,
     155, 105292.
     """
-    if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
-        raise TypeError("max_iterations must be a positive integer")
-    if max_iterations < 1:
-        raise ValueError("max_iterations must be a positive integer")
-    if vehicle_type not in LEGACY_VALUE_OF_TIME:
-        supported = ", ".join(LEGACY_VALUE_OF_TIME)
-        raise ValueError(f"vehicle_type must be one of: {supported}")
-
+    if max_iterations is not None:
+        if max_rounds is not None:
+            raise TypeError("pass max_rounds or max_iterations, not both")
+        max_rounds = max_iterations
+    if max_rounds is not None and (
+        isinstance(max_rounds, bool)
+        or not isinstance(max_rounds, int)
+        or max_rounds < 1
+    ):
+        raise ValueError("max_rounds must be a positive integer")
+    if path_ids not in ("id", "index"):
+        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
     links = network.to_table()
-    od = demand.to_table()
-    origin_ids = od["origin_id"].to_pylist()
-    destination_ids = od["destination_id"].to_pylist()
-    demand_values = pc.cast(od["value"], pa.float64()).to_numpy(zero_copy_only=False)
-
-    # Combine duplicate OD rows so each pair has one remaining-demand balance.
-    total_by_pair: dict[tuple[Any, Any], float] = {}
-    for origin, destination, value in zip(origin_ids, destination_ids, demand_values):
-        pair = (origin, destination)
-        total_by_pair[pair] = total_by_pair.get(pair, 0.0) + float(value)
-    remaining_by_pair = total_by_pair.copy()
-
-    # Carry any existing link loads forward and align capacities to link order.
-    if "flow" in links.column_names:
-        cumulative_flows = pc.fill_null(
-            pc.cast(links["flow"], pa.float64()), 0.0
-        ).to_numpy(zero_copy_only=False)
+    if cost_model is None:
+        # The Li et al. (2026) model, as published.
+        model = as_cost_model(Li2026GB.from_table(links, vehicle_type=vehicle_type))
+        max_rounds = 5 if max_rounds is None else max_rounds
+        saturation_share = 0.01 if saturation_share is None else saturation_share
+        saturation_flow = 1.0 if saturation_flow is None else saturation_flow
     else:
-        cumulative_flows = np.zeros(links.num_rows, dtype="float64")
+        model = as_cost_model(cost_model)
+    shares = _slice_shares(slices)
 
-    if capacity_constrained and "capacity" in links.column_names:
-        capacities = pc.fill_null(
-            pc.cast(links["capacity"], pa.float64()), np.inf
-        ).to_numpy(zero_copy_only=False)
-        capacities = np.where(
-            np.isfinite(capacities), np.maximum(capacities, 0.0), np.inf
+    od = demand.to_table()
+    pending = od.select(["origin_id", "destination_id", "value"]).rename_columns(
+        ["origin_id", "destination_id", "flow"]
+    )
+    if "flow" in links.column_names:
+        flows = np.asarray(
+            pc.fill_null(pc.cast(links["flow"], pa.float64()), 0.0).to_numpy(
+                zero_copy_only=False
+            ),
+            dtype="float64",
         )
     else:
-        capacities = np.full(links.num_rows, np.inf, dtype="float64")
-    edge_positions = {
-        edge_id: index for index, edge_id in enumerate(links["edge_id"].to_pylist())
+        flows = np.zeros(links.num_rows)
+    capacity = (
+        np.asarray(
+            pc.fill_null(pc.cast(links["capacity"], pa.float64()), np.inf).to_numpy(
+                zero_copy_only=False
+            ),
+            dtype="float64",
+        )
+        if capacity_constrained and "capacity" in links.column_names
+        else np.full(links.num_rows, np.inf)
+    )
+    prepared = core.prepare(links)
+    path_tables: list[pa.Table] = []
+    unassigned_tables: list[pa.Table] = []
+    rounds: list[dict[str, Any]] = []
+    report = {"flow_below_tolerance": 0.0, "flow_at_max_rounds": 0.0, "stopped": False}
+
+    for slice_index, share in enumerate(shares, start=1):
+        slice_pending = pending.set_column(
+            2, "flow", pc.multiply(pc.cast(pending["flow"], pa.float64()), share)
+        )
+        slice_rounds = 0
+        while slice_pending.num_rows:
+            if max_rounds is not None and slice_rounds >= max_rounds:
+                left = slice_pending.append_column(
+                    "reason", pa.array(["max_rounds"] * slice_pending.num_rows)
+                )
+                report["flow_at_max_rounds"] += _total_flow(slice_pending)
+                unassigned_tables.append(left)
+                break
+            costs = np.array(model.cost(flows), dtype="float64")
+            costs[_nearly_full(flows, capacity, saturation_share, saturation_flow)] = (
+                LEGACY_SATURATED_EDGE_PENALTY
+            )
+            prepared.set_costs(costs)
+            prepared.set_flows(flows)
+
+            round_number = len(rounds) + 1
+            reported = len(rounds)
+
+            def forward(stats: dict[str, Any], number=round_number, index=slice_index):
+                stats = {**stats, "round": number, "slice": index}
+                rounds.append(stats)
+                (progress or _log_round)(stats)
+
+            started = time.perf_counter()
+            result = prepared.allocate(
+                slice_pending,
+                capacity_constrained=capacity_constrained,
+                directed=directed,
+                max_rounds=1,
+                residual_tolerance=residual_tolerance,
+                min_residual_flow=min_residual_flow,
+                threads=threads,
+                progress=forward,
+                include_paths=True,
+                index_paths=True,
+            )
+            slice_rounds += 1
+            new_flows = np.asarray(
+                result["network_flows"]["flow"].to_numpy(zero_copy_only=False),
+                dtype="float64",
+            )
+            loaded = float(new_flows.sum() - flows.sum())
+            if len(rounds) == reported:
+                # Unconstrained allocation is a single pass and reports no
+                # rounds of its own.
+                forward(
+                    {
+                        "origins_searched": len(pc.unique(slice_pending["origin_id"])),
+                        "pairs_routed": slice_pending.num_rows,
+                        "pairs_pending": slice_pending.num_rows,
+                        "flow_pending": _total_flow(slice_pending),
+                        "flow_loaded": loaded,
+                        "links_saturated": 0,
+                        "seconds": time.perf_counter() - started,
+                    }
+                )
+            flows = new_flows
+            if result["od_flows"].num_rows:
+                path_tables.append(result["od_flows"])
+            left = result["unassigned_od"]
+            report["flow_below_tolerance"] += result["report"]["flow_below_tolerance"]
+            still_pending = pc.equal(left["reason"], "max_rounds")
+            unassigned_tables.append(left.filter(pc.invert(still_pending)))
+            slice_pending = left.filter(still_pending).select(
+                ["origin_id", "destination_id", "flow"]
+            )
+            if result["report"]["stopped"]:
+                report["stopped"] = True
+                unassigned_tables.append(
+                    slice_pending.append_column(
+                        "reason", pa.array(["stopped"] * slice_pending.num_rows)
+                    )
+                )
+                slice_pending = slice_pending.slice(0, 0)
+                break
+            if loaded <= LEGACY_CAPACITY_EPSILON and slice_pending.num_rows:
+                # Nothing more fits: what is left is blocked by capacity.
+                unassigned_tables.append(
+                    slice_pending.append_column(
+                        "reason", pa.array(["capacity"] * slice_pending.num_rows)
+                    )
+                )
+                slice_pending = slice_pending.slice(0, 0)
+        if report["stopped"]:
+            break
+
+    link_flows = with_congested_costs(
+        link_flows_table(links, pa.table({"edge_id": links["edge_id"], "flow": flows})),
+        model,
+        flows,
+    )
+    paths = _merge_round_paths(path_tables, links, od)
+    # Price every path at the final congested costs, as the link flows are,
+    # so skims and a disruption from this baseline compare like with like.
+    paths = reprice_paths(paths, link_flows)
+    if path_ids == "id":
+        paths = paths_to_ids(paths, links)
+    unassigned = _merge_unassigned(unassigned_tables, od)
+    return {
+        "link_flows": link_flows,
+        "skims": _skims_from_paths(paths),
+        "unassigned": unassigned,
+        "paths": paths if include_paths else None,
+        "iterations": len(rounds),
+        "relative_gap": None,
+        "rounds": _rounds_table(rounds),
+        "report": report,
     }
 
-    assigned_by_pair: dict[tuple[Any, Any], float] = {}
-    skim_totals: dict[tuple[Any, Any], list[float]] = {}
-    path_tables = []
-    unreachable_pairs: set[tuple[Any, Any]] = set()
-    iterations_run = 0
 
-    for _ in range(max_iterations):
-        # Route only demand that still has a feasible destination.
-        batch_pairs = [
-            pair
-            for pair, flow in remaining_by_pair.items()
-            if flow > LEGACY_CAPACITY_EPSILON and pair not in unreachable_pairs
-        ]
-        if not batch_pairs:
-            break
+def _slice_shares(slices: Sequence[float] | None) -> list[float]:
+    """Demand fractions to load in turn: ``slices`` checked, or all at once."""
+    if slices is None:
+        return [1.0]
+    shares = [float(share) for share in slices]
+    if not shares or any(not (share > 0) for share in shares):
+        raise ValueError("slices must be positive fractions")
+    if abs(sum(shares) - 1.0) > 1e-9:
+        raise ValueError(f"slices must add up to 1, got {sum(shares)}")
+    return shares
 
-        batch = pa.table(
-            {
-                "origin_id": pa.array(
-                    [pair[0] for pair in batch_pairs], type=od["origin_id"].type
-                ),
-                "destination_id": pa.array(
-                    [pair[1] for pair in batch_pairs],
-                    type=od["destination_id"].type,
-                ),
-                "flow": pa.array(
-                    [remaining_by_pair[pair] for pair in batch_pairs],
-                    type=pa.float64(),
-                ),
-            }
-        )
 
-        costs = _legacy_congestion_costs(links, cumulative_flows, vehicle_type)
-        remaining_capacity = np.maximum(capacities - cumulative_flows, 0.0)
-        finite_capacity = np.isfinite(capacities)
-        utilization_remaining = np.ones(links.num_rows, dtype="float64")
-        np.divide(
-            remaining_capacity,
-            capacities,
-            out=utilization_remaining,
-            where=finite_capacity & (capacities > 0.0),
-        )
-        saturated_edges = finite_capacity & (
-            (remaining_capacity < 1.0) | (utilization_remaining < 0.01)
-        )
-        # Make nearly exhausted links unattractive in the next shortest-path search.
-        costs[saturated_edges] = LEGACY_SATURATED_EDGE_PENALTY
-        if "cost" in links.column_names:
-            working_links = links.set_column(
-                links.column_names.index("cost"),
-                "cost",
-                pa.array(costs, type=pa.float64()),
-            )
-        else:
-            working_links = links.append_column(
-                "cost", pa.array(costs, type=pa.float64())
-            )
-        if "flow" in working_links.column_names:
-            working_links = working_links.set_column(
-                working_links.column_names.index("flow"),
-                "flow",
-                pa.array(cumulative_flows, type=pa.float64()),
-            )
-        else:
-            working_links = working_links.append_column(
-                "flow", pa.array(cumulative_flows, type=pa.float64())
-            )
+def _nearly_full(
+    flows: np.ndarray,
+    capacity: np.ndarray,
+    share: float | None,
+    flow: float | None,
+) -> np.ndarray:
+    """Capacity-limited links whose remaining capacity is below ``share`` of
+    their capacity or below ``flow``."""
+    limited = np.isfinite(capacity)
+    full = np.zeros(len(flows), dtype=bool)
+    if not limited.any() or (not share and not flow):
+        return full
+    remaining = np.maximum(capacity - flows, 0.0)
+    if flow:
+        full |= limited & (remaining < flow)
+    if share:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            full |= limited & (capacity > 0) & (remaining / capacity < share)
+    return full
 
-        # First find the best routes without capacity limits; scale them below.
-        allocation = core.allocate(
-            working_links,
-            batch,
-            capacity_constrained=False,
-            directed=directed,
-        )
-        iterations_run += 1
 
-        allocated = allocation["od_flows"]
-        for origin, destination in zip(
-            allocation["unassigned_od"]["origin_id"].to_pylist(),
-            allocation["unassigned_od"]["destination_id"].to_pylist(),
-        ):
-            unreachable_pairs.add((origin, destination))
+def _total_flow(table: pa.Table) -> float:
+    return float(pc.sum(pc.cast(table["flow"], pa.float64())).as_py() or 0.0)
 
-        proposed_by_edge = np.zeros(links.num_rows, dtype="float64")
-        # The ratio denominator is total proposed flow across all OD pairs per edge.
-        for edge_path, flow in zip(
-            allocated["edge_path"].to_pylist(), allocated["flow"].to_pylist()
-        ):
-            for edge_id in edge_path:
-                proposed_by_edge[edge_positions[edge_id]] += float(flow)
 
-        accepted_by_edge = np.zeros(links.num_rows, dtype="float64")
-        accepted_flows = []
-        accepted_rows = []
-        for row_index, (origin, destination, flow, edge_path, cost) in enumerate(
-            zip(
-                allocated["origin_id"].to_pylist(),
-                allocated["destination_id"].to_pylist(),
-                allocated["flow"].to_pylist(),
-                allocated["edge_path"].to_pylist(),
-                allocated["cost"].to_pylist(),
-            )
-        ):
-            flow = float(flow)
-            adjustment_ratio = 1.0
-            if capacity_constrained:
-                # An OD path is limited by its most constrained edge.
-                for edge_id in edge_path:
-                    edge_index = edge_positions[edge_id]
-                    proposed = proposed_by_edge[edge_index]
-                    if proposed > LEGACY_CAPACITY_EPSILON:
-                        edge_ratio = min(remaining_capacity[edge_index] / proposed, 1.0)
-                        adjustment_ratio = min(adjustment_ratio, max(edge_ratio, 0.0))
-
-            accepted_flow = flow * adjustment_ratio
-            if accepted_flow <= LEGACY_CAPACITY_EPSILON:
-                continue
-
-            pair = (origin, destination)
-            assigned_by_pair[pair] = assigned_by_pair.get(pair, 0.0) + accepted_flow
-            remaining_by_pair[pair] = max(remaining_by_pair[pair] - accepted_flow, 0.0)
-            totals = skim_totals.setdefault(pair, [0.0, 0.0])
-            totals[0] += accepted_flow
-            totals[1] += accepted_flow * float(cost)
-            accepted_flows.append(accepted_flow)
-            accepted_rows.append(row_index)
-            for edge_id in edge_path:
-                accepted_by_edge[edge_positions[edge_id]] += accepted_flow
-
-        # Keep path-level output consistent with the capacity-adjusted flow.
-        if include_paths and accepted_rows:
-            accepted_paths = allocated.take(pa.array(accepted_rows, type=pa.int64()))
-            accepted_paths = accepted_paths.set_column(
-                accepted_paths.column_names.index("flow"),
-                "flow",
-                pa.array(accepted_flows, type=pa.float64()),
-            )
-            path_tables.append(accepted_paths.select(list(PATH_COLUMNS)))
-
-        if accepted_by_edge.sum() <= LEGACY_CAPACITY_EPSILON:
-            break
-
-        # Recompute costs and routes next round using these accepted loads.
-        cumulative_flows += accepted_by_edge
-
-    # Any demand left after the iteration limit or capacity allocation is unassigned.
-    unassigned_pairs = [
-        (pair, flow)
-        for pair, flow in remaining_by_pair.items()
-        if flow > LEGACY_CAPACITY_EPSILON
-    ]
-    unassigned = pa.table(
-        {
-            "origin_id": pa.array(
-                [pair[0] for pair, _ in unassigned_pairs],
-                type=od["origin_id"].type,
-            ),
-            "destination_id": pa.array(
-                [pair[1] for pair, _ in unassigned_pairs],
-                type=od["destination_id"].type,
-            ),
-            "value": pa.array(
-                [flow for _, flow in unassigned_pairs], type=pa.float64()
-            ),
-        }
-    )
-    unassigned = as_float64(unassigned, columns=("value",))
-
-    skim_pairs = list(skim_totals)
-    skims = pa.table(
-        {
-            "origin_id": pa.array(
-                [pair[0] for pair in skim_pairs], type=od["origin_id"].type
-            ),
-            "destination_id": pa.array(
-                [pair[1] for pair in skim_pairs],
-                type=od["destination_id"].type,
-            ),
-            "cost": pa.array(
-                [skim_totals[pair][1] / skim_totals[pair][0] for pair in skim_pairs],
-                type=pa.float64(),
-            ),
-        }
-    )
-    skims = as_float64(skims, columns=("cost",))
-
-    if path_tables:
-        paths = as_float64(pa.concat_tables(path_tables))
-    else:
-        paths = pa.table(
+def _merge_round_paths(
+    tables: list[pa.Table], links: pa.Table, od: pa.Table
+) -> pa.Table:
+    """Path rows from every round, one row per OD pair and path, in order of
+    first appearance, with flows summed."""
+    columns = ["origin_id", "destination_id", "flow", INDEX_PATH, "cost"]
+    if not tables:
+        return pa.table(
             {
                 "origin_id": pa.array([], type=od["origin_id"].type),
                 "destination_id": pa.array([], type=od["destination_id"].type),
                 "flow": pa.array([], type=pa.float64()),
-                "edge_path": pa.array([], type=pa.list_(links["edge_id"].type)),
+                INDEX_PATH: pa.array([], type=pa.list_(pa.int32())),
                 "cost": pa.array([], type=pa.float64()),
             }
         )
+    paths = pa.concat_tables(
+        [table.select(columns) for table in tables], promote_options="permissive"
+    )
+    if len(tables) == 1:
+        return as_float64(paths)
+    return as_float64(collapse_classes(paths, [], INDEX_PATH))
 
-    final_network_flows = pa.table(
+
+def _merge_unassigned(tables: list[pa.Table], od: pa.Table) -> pa.Table:
+    """Unassigned rows from every round, summed per OD pair and reason."""
+    tables = [table for table in tables if table.num_rows]
+    if not tables:
+        return pa.table(
+            {
+                "origin_id": pa.array([], type=od["origin_id"].type),
+                "destination_id": pa.array([], type=od["destination_id"].type),
+                "value": pa.array([], type=pa.float64()),
+                "reason": pa.array([], type=pa.string()),
+            }
+        )
+    rows = pa.concat_tables(
+        [
+            table.select(["origin_id", "destination_id", "flow", "reason"]).cast(
+                pa.schema(
+                    [
+                        ("origin_id", od["origin_id"].type),
+                        ("destination_id", od["destination_id"].type),
+                        ("flow", pa.float64()),
+                        ("reason", pa.string()),
+                    ]
+                )
+            )
+            for table in tables
+        ]
+    )
+    grouped = (
+        rows.group_by(["origin_id", "destination_id", "reason"], use_threads=False)
+        .aggregate([("flow", "sum")])
+        .sort_by([("origin_id", "ascending"), ("destination_id", "ascending")])
+    )
+    return pa.table(
         {
-            "edge_id": links["edge_id"],
-            "flow": pa.array(cumulative_flows, type=pa.float64()),
+            "origin_id": grouped["origin_id"],
+            "destination_id": grouped["destination_id"],
+            "value": grouped["flow_sum"],
+            "reason": grouped["reason"],
         }
     )
-    return {
-        "link_flows": link_flows_table(links, final_network_flows),
-        "skims": skims,
-        "unassigned": unassigned,
-        "paths": paths if include_paths else None,
-        "iterations": iterations_run,
-        "relative_gap": None,
-    }
 
 
 class _MSAIterate(NamedTuple):
@@ -853,6 +821,81 @@ class _MSAIterate(NamedTuple):
     stop: str | None = None
 
 
+class _PassPaths:
+    """The paths of every all-or-nothing pass of an MSA run, summed.
+
+    With step ``1/k``, the MSA flows after ``m`` passes are the plain average
+    of those passes' all-or-nothing loads, so each OD pair's path flows are
+    the sum of its flows on each path over the passes, divided by ``m``:
+    an exact path split of the link flows. The last pass is kept apart, as a
+    run that stops after measuring its gap does not average it in.
+    """
+
+    #: Passes to buffer before summing them into one table.
+    MERGE_EVERY = 8
+
+    def __init__(self) -> None:
+        self._summed: list[pa.Table] = []
+        self._last: pa.Table | None = None
+        self.passes = 0
+
+    def add(self, paths: pa.Table) -> None:
+        """Record the next pass's paths."""
+        if self._last is not None:
+            self._summed.append(self._last)
+            if len(self._summed) > self.MERGE_EVERY:
+                self._summed = [_sum_paths(self._summed)]
+        self._last = paths.select(
+            ["origin_id", "destination_id", "flow", INDEX_PATH, "cost"]
+        )
+        self.passes += 1
+
+    def average(self, passes: int) -> pa.Table:
+        """Path flows averaged over the first ``passes`` passes: all passes,
+        or all but the last."""
+        if passes == self.passes:
+            tables = [*self._summed, self._last]
+        elif passes == self.passes - 1:
+            tables = list(self._summed)
+        else:
+            raise ValueError(f"cannot average {passes} of {self.passes} passes")
+        summed = _sum_paths([table for table in tables if table is not None])
+        return summed.set_column(
+            summed.column_names.index("flow"),
+            "flow",
+            pc.divide(pc.cast(summed["flow"], pa.float64()), float(passes)),
+        )
+
+
+def _sum_paths(tables: list[pa.Table]) -> pa.Table:
+    """One row per OD pair and path, flows summed, in order of first appearance."""
+    paths = pa.concat_tables(tables, promote_options="permissive")
+    return collapse_classes(paths, [], INDEX_PATH)
+
+
+def _prune_paths(paths: pa.Table, min_share: float) -> tuple[pa.Table, dict[str, Any]]:
+    """Drop paths carrying less than ``min_share`` of their OD pair's flow,
+    moving that flow to the pair's other paths in proportion to theirs."""
+    if not 0 <= min_share < 1:
+        raise ValueError(
+            f"min_path_share must be at least 0 and below 1, got {min_share}"
+        )
+    frame = paths.select(["origin_id", "destination_id", "flow"]).to_pandas()
+    keys = [frame["origin_id"], frame["destination_id"]]
+    total = frame["flow"].groupby(keys, sort=False).transform("sum")
+    keep = (frame["flow"] >= min_share * total).to_numpy()
+    kept_total = (
+        frame["flow"].where(keep, 0.0).groupby(keys, sort=False).transform("sum")
+    )
+    scale = np.where(kept_total > 0, total / kept_total.where(kept_total > 0, 1.0), 1.0)
+    moved = float(frame["flow"][~keep].sum())
+    flows = frame["flow"].to_numpy() * scale
+    pruned = paths.set_column(
+        paths.column_names.index("flow"), "flow", pa.array(flows, pa.float64())
+    ).filter(pa.array(keep))
+    return pruned, {"paths_dropped": int((~keep).sum()), "path_flow_moved": moved}
+
+
 class _MSAContext:
     """Inputs of an MSA run, parsed once and reused by every iteration.
 
@@ -862,7 +905,16 @@ class _MSAContext:
     a given set of link costs.
     """
 
-    __slots__ = ("cost_function", "directed", "links", "od", "prepared", "unassigned")
+    __slots__ = (
+        "background",
+        "cost_function",
+        "directed",
+        "links",
+        "od",
+        "paths",
+        "prepared",
+        "unassigned",
+    )
 
     def __init__(
         self,
@@ -872,9 +924,17 @@ class _MSAContext:
         cost_function: CostFunction | None = None,
         distance_cost: float = 0.0,
         directed: bool = True,
+        track_paths: bool = False,
     ):
         self.links = network.to_table()
-        self.prepared = core.prepare(self.links)
+        # The allocator adds a link "flow" column to its link totals; each
+        # pass must return its own load only, with background flow kept
+        # apart in ``self.background``.
+        self.prepared = core.prepare(
+            self.links.drop_columns(["flow"])
+            if "flow" in self.links.column_names
+            else self.links
+        )
         self.od = (
             demand.to_table()
             .select(["origin_id", "destination_id", "value"])
@@ -886,6 +946,20 @@ class _MSAContext:
         self.directed = directed
         #: Demand that no path can carry; set by the first :meth:`aon` call.
         self.unassigned: pa.Table | None = None
+        #: Each pass's paths, when the run is to return path flows.
+        self.paths: _PassPaths | None = _PassPaths() if track_paths else None
+        #: Flow already on each link (a ``flow`` link column), which takes
+        #: part in the congested costs but is not assigned.
+        self.background = (
+            np.asarray(
+                pc.fill_null(pc.cast(self.links["flow"], pa.float64()), 0.0).to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype="float64",
+            )
+            if "flow" in self.links.column_names
+            else np.zeros(self.links.num_rows)
+        )
 
     def aon(self, costs: np.ndarray) -> np.ndarray:
         """All-or-nothing link loads at ``costs``, in network link order.
@@ -895,8 +969,14 @@ class _MSAContext:
         """
         self.prepared.set_costs(costs)
         result = self.prepared.allocate(
-            self.od, capacity_constrained=False, directed=self.directed
+            self.od,
+            capacity_constrained=False,
+            directed=self.directed,
+            include_paths=self.paths is not None,
+            index_paths=True,
         )
+        if self.paths is not None:
+            self.paths.add(result["od_flows"])
         if self.unassigned is None:
             self.unassigned = as_float64(
                 result["unassigned_od"].select(
@@ -950,7 +1030,10 @@ def _msa_iterates(
             directed=directed,
         )
     start = time.perf_counter()
-    travel_time = context.cost_function.travel_time
+
+    def travel_time(x: Any) -> np.ndarray:
+        # Costs see the background flow as well as the flow assigned.
+        return context.cost_function.travel_time(context.background + x)
 
     x = context.aon(travel_time(0))
     if max_iterations == 1:
@@ -999,6 +1082,8 @@ def _assign_msa(
     cost_function: CostFunction | None = None,
     distance_cost: float = 0.0,
     directed: bool = True,
+    path_ids: str = "id",
+    min_path_share: float | None = None,
 ) -> dict:
     """Method of successive averages: user equilibrium by averaged AON loads.
 
@@ -1062,23 +1147,36 @@ def _assign_msa(
     :func:`~transport_flow_model.relative_gap` would instead raise on such a
     network, since a pair with no path has no shortest-path cost.
 
-    ``paths`` is always ``None``. An equilibrium is an average of many
-    all-or-nothing solutions and has no single path per OD pair, so
-    ``include_paths=True`` raises :class:`NotImplementedError` rather than
-    returning the last pass's paths, which would be a different (and much
-    worse) solution than the flows beside them.
+    **Paths.** With ``include_paths=True``, ``paths`` splits each OD pair's
+    demand over the paths the passes used: the flows are the average of the
+    passes' all-or-nothing loads, so a path's flow is the pair's demand
+    times the share of averaged passes that used it. The split is exact
+    (path flows add up to the link flows) and is what makes an ``"msa"``
+    result usable as a :func:`~transport_flow_model.disrupt` baseline. Paths
+    are priced at the final congested costs. Recording them costs memory in
+    proportion to the distinct paths used; ``min_path_share`` drops paths
+    carrying less than that share of their pair's flow and moves it to the
+    pair's other paths (then path flows match link flows only
+    approximately; ``report`` records the paths dropped and flow moved).
+    ``path_ids="index"`` returns link positions, as for ``"sequential"``.
+
+    Converge well before using the result as a disruption baseline. Losses
+    compare a pair's new cost with its mean baseline cost; short of
+    equilibrium a pair's paths differ in cost, so a detour can undercut that
+    mean and some losses come out negative. On SiouxFalls they are 1.6% of
+    the positive losses at a gap of 2e-2 and vanish by 4e-4.
     """
-    if include_paths:
-        raise NotImplementedError(
-            "msa does not produce per-OD paths; an equilibrium has no single "
-            "path per OD pair (issues/m0-13)"
-        )
+    if path_ids not in ("id", "index"):
+        raise ValueError(f'path_ids must be "id" or "index", got {path_ids!r}')
+    if min_path_share is not None and not include_paths:
+        raise ValueError("min_path_share needs include_paths=True")
     context = _MSAContext(
         network,
         demand,
         cost_function=cost_function,
         distance_cost=distance_cost,
         directed=directed,
+        track_paths=include_paths,
     )
     gap_history: list[float] = []
     iterate = None
@@ -1101,10 +1199,11 @@ def _assign_msa(
             stacklevel=3,
         )
 
-    flows = iterate.flows
+    # Link totals include any background flow; paths are the assigned part.
+    flows = context.background + iterate.flows
     assert context.unassigned is not None  # set by the first all-or-nothing pass
-    return {
-        "link_flows": link_flows_table(
+    link_flows = with_congested_costs(
+        link_flows_table(
             context.links,
             pa.table(
                 {
@@ -1113,9 +1212,26 @@ def _assign_msa(
                 }
             ),
         ),
+        as_cost_model(context.cost_function),
+        flows,
+    )
+    paths = None
+    report: dict[str, Any] = {}
+    if context.paths is not None:
+        # The flows handed back average every pass but a last one that only
+        # measured the gap (a run of one pass has no such pass).
+        averaged = 1 if iterate.k == 1 else iterate.k - 1
+        paths = reprice_paths(context.paths.average(averaged), link_flows)
+        if min_path_share:
+            paths, report = _prune_paths(paths, min_path_share)
+        if path_ids == "id":
+            paths = paths_to_ids(paths, context.links)
+    return {
+        "link_flows": link_flows,
+        "report": report,
         "skims": context.skims(context.cost_function.travel_time(flows)),
         "unassigned": context.unassigned,
-        "paths": None,
+        "paths": paths,
         "gap_history": tuple(gap_history),
         "iterations": iterate.k,
         "relative_gap": iterate.gap,
@@ -1199,6 +1315,48 @@ def as_float64(
                 table.column_names.index(name), name, pc.cast(column, pa.float64())
             )
     return table
+
+
+#: Link columns of a congested result: the cost model at the final flows.
+CONGESTED_COLUMNS = ("congested_cost", "congested_time")
+
+
+def with_congested_costs(
+    link_flows: pa.Table, model: LinkCostModel, flows: Any
+) -> pa.Table:
+    """``link_flows`` with ``congested_cost`` and ``congested_time``: the
+    cost model's link cost and travel time at ``flows``.
+
+    A result that carries them is priced at congested costs, and
+    :func:`~transport_flow_model.disrupt` reroutes from it at those costs.
+    """
+    flows = np.asarray(flows, dtype="float64")
+    for name, values in (
+        ("congested_cost", model.cost(flows)),
+        ("congested_time", model.time(flows)),
+    ):
+        column = pa.array(np.asarray(values, dtype="float64"), type=pa.float64())
+        if name in link_flows.column_names:
+            link_flows = link_flows.set_column(
+                link_flows.column_names.index(name), name, column
+            )
+        else:
+            link_flows = link_flows.append_column(name, column)
+    return link_flows
+
+
+def reprice_paths(paths: pa.Table, link_flows: pa.Table) -> pa.Table:
+    """``paths`` with ``cost`` the sum of ``congested_cost`` along each path."""
+    if paths.num_rows == 0:
+        return paths
+    priced = sum_link_attributes(
+        paths.drop_columns(["cost"]),
+        link_flows.select(["edge_id", "congested_cost"]),
+        ["congested_cost"],
+    )
+    cost = priced["congested_cost"]
+    priced = priced.drop_columns(["congested_cost"])
+    return priced.add_column(paths.column_names.index("cost"), "cost", cost)
 
 
 def _skims_from_paths(paths: pa.Table) -> pa.Table:
