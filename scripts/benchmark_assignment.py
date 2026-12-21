@@ -239,6 +239,13 @@ def run_case(case: dict) -> dict:
     best_known = datasets.BEST_KNOWN.get(case["instance"])
     distance_cost = best_known.distance_cost if best_known is not None else 0.0
 
+    if case["method"] == "congestion":
+        # Without a cost model, "congestion" is the Li et al. (2026) GB road
+        # model, which needs GB link columns the TNTP instances do not have.
+        return {
+            "skipped": "congestion is the Li et al. GB road model, which needs "
+            "GB link columns that TNTP instances lack"
+        }
     options = (
         {} if case["method"] == "sequential" else {"max_iterations": case["iterations"]}
     )
