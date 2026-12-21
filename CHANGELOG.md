@@ -282,6 +282,10 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- The assignment benchmark gives each repeat of a built-in method its own
+  `tie_seed`, so its median relative gap is over tie orders rather than
+  one order's luck. `"congestion"` is benchmarked with BPR costs in ten
+  demand slices.
 - `LinkPathIndex.rows` and `rows_by_link` look link ids up in an index
   built once, rather than hashing every link id on each call: about 100
   times faster on a 200,000-link network (0.16 ms against 20 ms a call).
