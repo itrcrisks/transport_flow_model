@@ -27,8 +27,9 @@ class PreparedNetwork:
     calling methods on the result pays it once::
 
         prepared = core.prepare(links)
-        for scenario in scenarios:
-            prepared.disrupt(paths, scenario.removed_links)
+        for costs in congested_costs:
+            prepared.set_costs(costs)
+            prepared.allocate(od)
 
     The prepared network is a cache of parsed inputs, not a new
     interchange format: it is built from an Arrow table and every method
@@ -145,12 +146,11 @@ class PreparedDisruption:
 
     Reading the path table is the bulk of a scenario's cost — it is
     typically far larger than the link table — and none of it depends on
-    which links fail. Preparing once turns a scenario into a scan over
-    already-parsed rows::
+    which links fail. Preparing once, then evaluating every scenario in one
+    :meth:`sweep` call, parses it once and runs the scenarios in parallel::
 
         prepared = core.prepare_disruption(links, base_paths)
-        for scenario in scenarios:
-            prepared.scenario(scenario.removed_links)
+        prepared.sweep([{"failed": ["AB"]}, {"failed": ["BC"]}], detail=True)
     """
 
     __slots__ = ("_inner",)
@@ -161,31 +161,6 @@ class PreparedDisruption:
         od_flows: pa.Table | pa.RecordBatch | pd.DataFrame,
     ):
         self._inner = _core.PreparedDisruption(_to_table(network), _to_table(od_flows))
-
-    def scenario(
-        self,
-        failed_edges: list[object],
-        *,
-        capacity_constrained: bool = True,
-        directed: bool = True,
-        reroute_edges: list[object] | None = None,
-        costs: Sequence[float] | None = None,
-    ) -> dict[str, pa.Table]:
-        """Reroute the baseline flows using any of ``failed_edges``.
-
-        Flows that use one of ``reroute_edges`` are also rerouted, but those
-        edges stay available to the rerouting (e.g. links whose cost changed).
-        ``costs``, if given, replaces every link's cost (in network link
-        order) for this scenario only.
-        """
-        result = self._inner.scenario(
-            failed_edges,
-            capacity_constrained,
-            directed,
-            reroute_edges,
-            None if costs is None else [float(cost) for cost in costs],
-        )
-        return {name: _from_ffi_stream(payload) for name, payload in result.items()}
 
     def sweep(
         self,
@@ -202,8 +177,8 @@ class PreparedDisruption:
         """Evaluate many scenarios in parallel against the baseline paths.
 
         Each scenario is a mapping with ``failed`` (link ids to remove), and
-        optionally ``cost_edges`` and ``cost_values`` (new link costs) and
-        ``measure_edges`` and ``measure_values`` (one list per measure, new
+        optionally ``cost_links`` and ``cost_values`` (new link costs) and
+        ``measure_links`` and ``measure_values`` (one list per measure, new
         measure values). ``measures`` holds one value per link, in network
         link order, for each extra measure to report a loss in.
 
@@ -288,13 +263,13 @@ def allocate(
     raises, or Ctrl-C, stops the allocation after the round and is raised.
 
     Without ``include_paths``, ``od_flows`` keeps one row per OD pair and
-    path, with its flow and cost, but with empty ``edge_path`` lists: the
+    path, with its flow and cost, but with empty ``link_path`` lists: the
     path lists are often most of the output, and not needed for link flows
     or skims.
 
-    With ``index_paths``, ``od_flows`` has ``edge_index_path`` (lists of
+    With ``index_paths``, ``od_flows`` has ``link_index_path`` (lists of
     link positions in network link order, ``int32``) instead of
-    ``edge_path`` (lists of link ids).
+    ``link_path`` (lists of link ids).
 
     ``report`` holds ``rounds`` (the list of those dicts), and the flow
     unassigned because of the tolerances (``flow_below_tolerance``) or
@@ -314,31 +289,6 @@ def allocate(
     )
 
 
-def disrupt(
-    network: pa.Table | pa.RecordBatch | pd.DataFrame,
-    od_flows: pa.Table | pa.RecordBatch | pd.DataFrame,
-    failed_edges: list[object],
-    *,
-    capacity_constrained: bool = True,
-    directed: bool = True,
-    reroute_edges: list[object] | None = None,
-) -> dict[str, pa.Table]:
-    """Reroute failed-edge flows.
-
-    Flows whose ``edge_path`` uses a failed edge are released and
-    reallocated on the network without the failed edges. Flows whose path
-    uses one of ``reroute_edges`` are also released and reallocated, but
-    those edges stay available (e.g. links whose cost changed). Initial
-    costs in ``losses`` are the ``cost`` column of ``od_flows``.
-    """
-    return prepare_disruption(network, od_flows).scenario(
-        failed_edges,
-        capacity_constrained=capacity_constrained,
-        directed=directed,
-        reroute_edges=reroute_edges,
-    )
-
-
 def skim(
     network: pa.Table | pa.RecordBatch | pd.DataFrame,
     od_pairs: pa.Table | pa.RecordBatch | pd.DataFrame,
@@ -348,7 +298,7 @@ def skim(
     """Least-cost travel time for each OD pair, in input order.
 
     ``od_pairs`` needs ``origin_id`` and ``destination_id`` columns; any
-    others (such as a demand ``value``) are ignored. Returns a table of
+    others (such as a demand ``flow``) are ignored. Returns a table of
     ``origin_id``, ``destination_id`` and ``cost``, with a null ``cost``
     where the destination cannot be reached.
 
@@ -356,17 +306,6 @@ def skim(
     pairs at once costs one search per origin rather than one per pair.
     """
     return prepare(network).skim(od_pairs, directed=directed)
-
-
-def shortest_paths_from(
-    network: pa.Table | pa.RecordBatch | pd.DataFrame,
-    origin: int,
-    *,
-    directed: bool = True,
-) -> pa.Table:
-    """Return (node_id: u64, cost: f64) table for all nodes reachable from origin."""
-    result = _core.shortest_paths_from_ffi(_to_table(network), origin, directed)
-    return _from_ffi_stream(result)
 
 
 def _to_table(data: pa.Table | pa.RecordBatch | pd.DataFrame) -> pa.Table:
@@ -381,6 +320,6 @@ def _to_table(data: pa.Table | pa.RecordBatch | pd.DataFrame) -> pa.Table:
     )
 
 
-def _from_ffi_stream(data: object) -> pa.Table:
-    reader = pa.RecordBatchReader._import_from_c_capsule(data)
+def _from_ffi_stream(reader: pa.RecordBatchReader) -> pa.Table:
+    """A table the extension returned, as a record batch reader."""
     return reader.read_all()

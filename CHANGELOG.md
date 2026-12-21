@@ -11,7 +11,90 @@ the versioning policy in the documentation).
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **Links and flows, one vocabulary.** Link table columns are
+  `from_node`, `to_node` and `link_id` (were `edge_from`, `edge_to`,
+  `edge_id`); path columns are `link_path` and `link_index_path` (were
+  `edge_path`, `edge_index_path`); demand, `unassigned` and `isolated`
+  tables have `flow` (was `value`). No aliases: a table with the old names
+  raises `ValueError` naming the new ones, and
+  `Network(links, columns={"edge_from": "from_node", ...})` or
+  `Demand(od, columns={"value": "flow"})` renames on the way in. The
+  `core` sweep scenario keys are `cost_links` and `measure_links`. The
+  example data and config files use the new names.
+- **One name for what prices links:** `"msa"`, `relative_gap` and
+  `link_costs` take `cost_model=` (a `LinkCostModel` or a cost function)
+  instead of `cost_function=`, as `"congestion"` does; the config file's
+  `cost_function` key is now `cost_model`. `beckmann_objective` keeps
+  `cost_function`, as it needs the integral only cost functions have.
+- **`disrupt` requires `base`** and no longer assigns a baseline itself:
+  `demand=`, `method=` and the free `**options` are gone. Its rerouting
+  arguments are explicit and shared with `sweep`: `reroute`,
+  `on_cost_change`, `capacity_constrained`, `directed`, `skip_unaffected`,
+  `path_attributes`.
+- `reroute_changed=True/False` is now `on_cost_change="reroute"/"keep"` in
+  `disrupt` and `sweep`.
+- Rerouting defaults to how the baseline was assigned, read from the new
+  `AssignmentResult.capacity` and `method_options` rather than guessed from
+  provenance: capacity is a hard limit only if the baseline read it so (a
+  `"sequential"` baseline assigned without `capacity_constrained` is now
+  rerouted without limits), and links are one-way only if the baseline's
+  were.
+- `"congestion"` treats links as one-way by default, like the other
+  methods; the Li et al. (2026) preset (no `cost_model`) keeps two-way.
+- `Provenance.options` records plain, serialisable values (a cost model by
+  its class name); the live options are in `AssignmentResult.method_options`.
+- **One scenario result type:** `sweep(detail=True)` returns a
+  `ScenarioResult` per scenario (also those not evaluated), and
+  `ScenarioDetail` is gone. `ScenarioResult` always has `link_flow_changes`
+  (also with `reroute="reassign"`); `link_flows` is now a property built
+  when first read, and its constructor takes `link_flow_changes` in place of
+  `link_flows`.
+- **Typed reports:** `AssignmentResult.report` is a `LoadingReport`
+  (`flow_below_tolerance`, `flow_at_max_rounds`, `stopped`) for
+  `"sequential"` and `"congestion"`, an `MSAReport` (`stop`,
+  `gap_history`, `paths_dropped`, `path_flow_moved`) for `"msa"`, and
+  `None` for reloaded tables, instead of a dict. `AssignmentResult.gap_history`
+  moved to `report.gap_history`. `MSAReport.stop` is new: why the run
+  ended (`"converged"`, `"max_iterations"` or `"time_limit"`).
+- `path_ids` is an argument of `assign`, for every method (it was a
+  `"sequential"`, `"congestion"` and `"msa"` option, so it no longer
+  appears in `method_options` or `Provenance.options`). Backends write
+  link positions and `assign` converts once; a registered backend may
+  write either form. `disrupt` and `sweep` reroute on link positions
+  whatever the baseline used, and return paths in the baseline's form.
+- **`assignment` and `disruption` are packages:** `assignment/` has one
+  module per method (`sequential`, `congestion`, `msa`) and `results`;
+  `disruption/` has `scenarios`, `results`, `disrupt`, `sweep`, `engine`
+  and `reassign`. Public names import as before, from
+  `transport_flow_model`, `transport_flow_model.assignment` and
+  `transport_flow_model.disruption`. `transport_flow_model.reassign` is now
+  `transport_flow_model.disruption.reassign`; private helpers moved with
+  their code.
+
+### Removed
+
+- **The pre-v0 classes in `transport_flow_model.model`** (`Network`, `OD`,
+  `ODFlows`, `NetworkFlows`, `compute_losses`, ...) and the top-level
+  `compute_losses`. Use `Network`, `Demand`, `assign` and `disrupt`.
+  geopandas is no longer a dependency. `io.TNTPInstance.network` is now a
+  `Network` and `io.TNTPInstance.od` a pandas DataFrame of trips.
+- **igraph is no longer a dependency:** `RadiationModel.impedance_matrix`
+  computes its zone distances with the Rust core's skim (same distances).
+- `core.disrupt`, `core.shortest_paths_from` and
+  `core.PreparedDisruption.scenario`: use `disrupt`, `core.skim` and
+  `core.PreparedDisruption.sweep`.
+
 ### Added
+
+- `AssignmentResult.capacity` (`"hard"`, `"soft"`, `"none"`, or `None` when
+  unknown) and `AssignmentResult.method_options` (the options a method ran
+  with, defaults resolved), also accepted by `AssignmentResult.from_tables`.
+- `cost_models.build_cost_model(spec, network)` builds any cost model from
+  a `{"name": ...}` spec: `"bpr"`, `"conical"`, `"speed_flow"`,
+  `"li2026_gb"` and `"generalised"` (around a nested `time_function`), so a
+  config file can set up `"congestion"`.
 
 - `disrupt(..., reroute="reassign")` re-runs a `"congestion"` or `"msa"`
   baseline's own method and options for the trips that used a removed link,
@@ -162,6 +245,15 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- **Rust core:** arrow 60. Tables cross into Rust through arrow's own
+  pyarrow bridge rather than hand-written capsule code (no `unsafe` left in
+  the Arrow layer), and come back as `pyarrow.RecordBatchReader`s. Numeric
+  and id columns are cast once per batch with arrow's cast kernel, and path
+  columns read once per batch rather than per row (string networks
+  prepare about 20% faster). The Rust benchmarks build again.
+- Fixed-cost `disrupt` runs on the same Rust engine as `sweep`, so the two
+  share one implementation of rerouting, repricing and losses. Rows of the
+  `losses` table come in OD-pair order.
 - `"congestion"` runs each round in the Rust allocator (parallel, without
   the GIL) instead of Python loops: 2.3x faster on the Northern Ireland
   example with identical link flows. With a `cost_model` it loads until all

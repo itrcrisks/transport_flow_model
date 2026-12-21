@@ -27,7 +27,7 @@ def _brute_force(paths, link_ids):
     wanted = set(link_ids)
     return [
         row
-        for row, path in enumerate(paths["edge_path"].to_pylist())
+        for row, path in enumerate(paths["link_path"].to_pylist())
         if wanted & set(path)
     ]
 
@@ -37,7 +37,7 @@ def test_rows_match_a_scan(siouxfalls, form):
     links, paths = siouxfalls
     table = paths if form == "id" else paths_to_index(paths, links)
     index = LinkPathIndex(table, links)
-    ids = links["edge_id"].to_pylist()
+    ids = links["link_id"].to_pylist()
     for link_ids in ([ids[0]], [ids[5], ids[17]], ids[:10], []):
         assert index.rows(link_ids).tolist() == _brute_force(paths, link_ids)
     by_link = index.rows_by_link(ids[:3] + [-1])
@@ -49,11 +49,11 @@ def test_rows_match_a_scan(siouxfalls, form):
 def test_rows_give_the_affected_flow(siouxfalls):
     links, paths = siouxfalls
     index = LinkPathIndex(paths, links)
-    link = links["edge_id"][0]
+    link = links["link_id"][0]
     rows = index.rows([link.as_py()])
     affected = pc.sum(paths["flow"].take(pa.array(rows))).as_py()
     flows = np.zeros(links.num_rows)
-    for path, flow in zip(paths["edge_path"].to_pylist(), paths["flow"].to_pylist()):
+    for path, flow in zip(paths["link_path"].to_pylist(), paths["flow"].to_pylist()):
         for edge in path:
-            flows[links["edge_id"].to_pylist().index(edge)] += flow
+            flows[links["link_id"].to_pylist().index(edge)] += flow
     assert affected == pytest.approx(flows[0])

@@ -12,9 +12,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B", "Z"],
-                "edge_to": ["B", "C", "Y"],
-                "edge_id": ["AB", "BC", "ZY"],
+                "from_node": ["A", "B", "Z"],
+                "to_node": ["B", "C", "Y"],
+                "link_id": ["AB", "BC", "ZY"],
                 "cost": [1.0, 1.0, 1.0],
                 "capacity": [5.0, 100.0, 100.0],
             }
@@ -27,7 +27,7 @@ def _reasons(table):
         zip(
             table["origin_id"].to_pylist(),
             table["destination_id"].to_pylist(),
-            table["value"].to_pylist(),
+            table["flow"].to_pylist(),
             table["reason"].to_pylist(),
         )
     )
@@ -36,7 +36,7 @@ def _reasons(table):
 def test_no_path_and_capacity_are_told_apart(network):
     demand = Demand(
         pd.DataFrame(
-            {"origin_id": ["A", "A"], "destination_id": ["B", "Y"], "value": [8.0, 2.0]}
+            {"origin_id": ["A", "A"], "destination_id": ["B", "Y"], "flow": [8.0, 2.0]}
         )
     )
     result = assign(network, demand, capacity_constrained=True)
@@ -48,7 +48,7 @@ def test_no_path_and_capacity_are_told_apart(network):
 
 def test_unconstrained_unassigned_is_no_path(network):
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["Y"], "value": [2.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["Y"], "flow": [2.0]})
     )
     assert _reasons(assign(network, demand).unassigned) == [("A", "Y", 2.0, "no_path")]
 
@@ -57,16 +57,16 @@ def test_tolerance_and_rounds(network):
     two_routes = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A", "A"],
-                "edge_to": ["B", "B", "B"],
-                "edge_id": ["one", "two", "three"],
+                "from_node": ["A", "A", "A"],
+                "to_node": ["B", "B", "B"],
+                "link_id": ["one", "two", "three"],
                 "cost": [1.0, 2.0, 3.0],
                 "capacity": [5.0, 2.0, 100.0],
             }
         )
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [10.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [10.0]})
     )
     capped = assign(two_routes, demand, capacity_constrained=True, max_rounds=1)
     assert _reasons(capped.unassigned) == [("A", "B", 5.0, "max_rounds")]
@@ -78,7 +78,7 @@ def test_tolerance_and_rounds(network):
 
 def test_isolated_flow_has_reasons(network):
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["C"], "value": [4.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["C"], "flow": [4.0]})
     )
     base = assign(network, demand, capacity_constrained=True, include_paths=True)
     (result,) = disrupt(

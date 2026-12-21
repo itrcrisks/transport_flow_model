@@ -16,9 +16,9 @@ Two OD pairs share the ``A -> B -> C`` corridor; one continues to ``D``.
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "A", "C", "A"],
-...             "edge_to": ["B", "C", "C", "D", "D"],
-...             "edge_id": ["AB", "BC", "AC", "CD", "AD"],
+...             "from_node": ["A", "B", "A", "C", "A"],
+...             "to_node": ["B", "C", "C", "D", "D"],
+...             "link_id": ["AB", "BC", "AC", "CD", "AD"],
 ...             "cost": [1, 1, 5, 1, 9],
 ...             "capacity": [100, 100, 100, 100, 100],
 ...         }
@@ -29,7 +29,7 @@ Two OD pairs share the ``A -> B -> C`` corridor; one continues to ``D``.
 ...         {
 ...             "origin_id": ["A", "A"],
 ...             "destination_id": ["C", "D"],
-...             "value": [10, 4],
+...             "flow": [10, 4],
 ...         }
 ...     )
 ... )
@@ -72,7 +72,7 @@ baseline cost) and is summed separately as ``repriced_flow`` in
 ``summary()``.
 Whether such flow should also reroute is your choice: by default it stays put,
 which measures the cost of a diversion to travellers who cannot change route,
-and ``reroute_changed=True`` lets it switch to a cheaper path. See
+and ``on_cost_change="reroute"`` lets it switch to a cheaper path. See
 :doc:`../how-to/evaluate-disruptions`.
 
 Ranking scenarios

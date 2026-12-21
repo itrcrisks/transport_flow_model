@@ -61,9 +61,3 @@ Deprecation policy
   - :func:`transport_flow_model.config.load_config` — use
     :meth:`~transport_flow_model.config.RunConfig.from_json`; removal in
     0.4.0.
-  - :mod:`transport_flow_model.model` as a public interface — use
-    :class:`~transport_flow_model.Network`,
-    :class:`~transport_flow_model.Demand`,
-    :func:`~transport_flow_model.assign` and
-    :func:`~transport_flow_model.disrupt`. Removal will be announced in
-    the changelog at least one minor release in advance.

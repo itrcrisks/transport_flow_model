@@ -40,7 +40,7 @@ def config_file(tmp_path):
             "industry_A": [5.0],
         }
     ).to_csv(data_dir / "od" / "od.csv", index=False)
-    pd.DataFrame({"edge_id": ["E1"]}).to_csv(
+    pd.DataFrame({"link_id": ["E1"]}).to_csv(
         data_dir / "damages" / "failure_set.csv", index=False
     )
 
@@ -70,9 +70,9 @@ def test_load_network(config_file):
     network = RunConfig.from_json(config_file).load_network()
     assert network.n_links == 2
     assert network.to_table().column_names[:3] == [
-        "edge_from",
-        "edge_to",
-        "edge_id",
+        "from_node",
+        "to_node",
+        "link_id",
     ]
 
 
@@ -95,7 +95,7 @@ def test_column_override(config_file, tmp_path):
         "columns": {
             "origin_id": "origin_id",
             "destination_id": "destination_id",
-            "industry_A": "value",
+            "industry_A": "flow",
         },
     }
     override = tmp_path / "override.json"
@@ -131,9 +131,9 @@ def two_link_network():
     return Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1],
-                "edge_to": [2, 2],
-                "edge_id": [0, 1],
+                "from_node": [1, 1],
+                "to_node": [2, 2],
+                "link_id": [0, 1],
                 "cost": [1.0, 2.0],
                 "capacity": [50.0, 150.0],
                 "alpha": [0.15, 0.15],
@@ -146,7 +146,7 @@ def two_link_network():
 @pytest.fixture()
 def two_link_demand():
     return Demand.from_dataframe(
-        pd.DataFrame({"origin_id": [1], "destination_id": [2], "value": [500.0]})
+        pd.DataFrame({"origin_id": [1], "destination_id": [2], "flow": [500.0]})
     )
 
 
@@ -170,9 +170,9 @@ def test_options_raises_on_an_option_the_method_cannot_accept(two_link_network):
     curve never reached the backend.
     """
     asked_for_a_curve = AssignmentConfig.model_validate(
-        {"method": "sequential", "cost_function": {"name": "conical"}}
+        {"method": "sequential", "cost_model": {"name": "conical"}}
     )
-    with pytest.raises(ValueError, match="does not accept 'cost_function'"):
+    with pytest.raises(ValueError, match="does not accept 'cost_model'"):
         asked_for_a_curve.options(two_link_network)
 
     explicit = AssignmentConfig.model_validate(
@@ -218,15 +218,15 @@ def test_cost_function_config_matches_building_it_by_hand(
     # "sequential" does not accept a cost_function (it has no notion of
     # congestion), so this needs a method that does.
     config = AssignmentConfig(
-        method="msa", cost_function={"name": "conical", "alpha": 5.0}
+        method="msa", cost_model={"name": "conical", "alpha": 5.0}
     )
     options = config.options(two_link_network)
-    assert options["cost_function"].travel_time([10.0, 10.0]) == pytest.approx(
+    assert options["cost_model"].travel_time([10.0, 10.0]) == pytest.approx(
         Conical.from_network(two_link_network, alpha=5.0).travel_time([10.0, 10.0])
     )
 
 
 def test_cost_function_config_without_a_network_raises():
-    config = AssignmentConfig(cost_function={"name": "bpr"})
+    config = AssignmentConfig(cost_model={"name": "bpr"})
     with pytest.raises(ValueError, match="network"):
         config.options()

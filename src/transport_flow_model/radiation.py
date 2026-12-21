@@ -24,16 +24,20 @@ Flows are ``T_ij = T_i * P_ij``, where ``T_i`` is the trip production at
 The functions :func:`radiation_probabilities` and :func:`radiation_flows`
 work on a dense zone-by-zone impedance matrix and are vectorised per origin
 (``O(Z^2 log Z)`` for ``Z`` zones). :class:`RadiationModel` computes that
-matrix from a :class:`~transport_flow_model.Network` with igraph's Dijkstra.
+matrix from a :class:`~transport_flow_model.Network` with the Rust core's
+shortest-path skim.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-import igraph
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from transport_flow_model import core
 
 #: Normalisation options for :func:`radiation_probabilities`.
 NORMALISATIONS = ("finite", "row", "none")
@@ -283,7 +287,7 @@ class RadiationModel:
         Parameters
         ----------
         network : Network
-            Network object with edge topology and cost attributes. Links with
+            Network object with link topology and cost attributes. Links with
             no ``cost`` (or a missing value) get cost 1.
         """
         self.network = network
@@ -305,52 +309,69 @@ class RadiationModel:
             Respect link direction. The default (``False``) treats every
             link as two-way, as earlier versions did.
         chunk_size : int
-            Number of source nodes per Dijkstra batch, to bound memory.
+            Number of source nodes per shortest-path batch, to bound memory.
 
         Returns
         -------
         numpy.ndarray
             ``len(nodes) x len(nodes)`` matrix; ``inf`` where unreachable.
         """
-        links = self.network.to_dataframe()
-        node_index = {
-            node: i
-            for i, node in enumerate(
-                pd.unique(pd.concat([links["edge_from"], links["edge_to"]]))
-            )
-        }
-        missing = {node for node in nodes if node not in node_index}
-        if missing:
-            raise ValueError(f"Nodes in mapping not found in network: {missing}")
-        if "cost" in links.columns:
-            cost = pd.to_numeric(links["cost"], errors="coerce").fillna(1.0)
-        else:
-            cost = pd.Series(1.0, index=links.index)
-        graph = igraph.Graph(
-            n=len(node_index),
-            edges=list(
-                zip(
-                    links["edge_from"].map(node_index), links["edge_to"].map(node_index)
-                )
-            ),
-            directed=directed,
+        links = self.network.to_table()
+        known = pc.unique(
+            pa.chunked_array(
+                links["from_node"].chunks + links["to_node"].chunks
+            ).combine_chunks()
         )
-        graph.es["cost"] = cost.to_numpy(dtype=float)
-        idx = [node_index[node] for node in nodes]
-        unique_idx, inverse = np.unique(idx, return_inverse=True)
-        mode = "out" if directed else "all"
-        blocks = [
-            np.asarray(
-                graph.distances(
-                    source=unique_idx[start : start + chunk_size].tolist(),
-                    target=unique_idx.tolist(),
-                    weights="cost",
-                    mode=mode,
-                ),
-                dtype=float,
+        try:
+            requested = pa.array(list(nodes), type=known.type)
+        except (pa.ArrowInvalid, pa.ArrowTypeError, TypeError, ValueError):
+            requested = None
+        if (
+            requested is None
+            or pc.any(pc.invert(pc.is_in(requested, value_set=known))).as_py()
+        ):
+            node_set = set(known.to_pylist())
+            missing = {node for node in nodes if node not in node_set}
+            raise ValueError(f"Nodes in mapping not found in network: {missing}")
+        cost = (
+            pc.fill_null(pc.cast(links["cost"], pa.float64()), 1.0)
+            if "cost" in links.column_names
+            else pa.array(np.ones(links.num_rows))
+        )
+        prepared = core.prepare(
+            pa.table(
+                {
+                    "link_id": pa.array(np.arange(links.num_rows)),
+                    "from_node": links["from_node"],
+                    "to_node": links["to_node"],
+                    "cost": cost,
+                }
             )
-            for start in range(0, len(unique_idx), chunk_size)
-        ]
+        )
+        unique_nodes, inverse = np.unique(
+            np.asarray(requested.to_pylist(), dtype=object), return_inverse=True
+        )
+        targets = pa.array(unique_nodes.tolist(), type=known.type)
+        n = len(unique_nodes)
+        blocks = []
+        for start in range(0, n, chunk_size):
+            sources = targets.slice(start, chunk_size)
+            pairs = pa.table(
+                {
+                    "origin_id": pc.take(
+                        sources, pa.array(np.repeat(np.arange(len(sources)), n))
+                    ),
+                    "destination_id": pc.take(
+                        targets, pa.array(np.tile(np.arange(n), len(sources)))
+                    ),
+                }
+            )
+            costs = prepared.skim(pairs, directed=directed)["cost"]
+            blocks.append(
+                pc.fill_null(costs, np.inf)
+                .to_numpy(zero_copy_only=False)
+                .reshape(len(sources), n)
+            )
         unique_matrix = np.vstack(blocks)
         return unique_matrix[np.ix_(inverse, inverse)]
 
@@ -497,7 +518,7 @@ class RadiationModel:
             min_flow=min_flow,
         )
         result = matrix_to_frame(
-            t, zones["zone_id"], "value", "origin_id", "destination_id"
+            t, zones["zone_id"], "flow", "origin_id", "destination_id"
         )
         node_of = dict(zip(zones["zone_id"], nodes))
         result["origin_node_id"] = result["origin_id"].map(node_of)

@@ -48,7 +48,7 @@ def test_fetch_unknown_dataset_raises():
 def test_load_tntp_siouxfalls():
     instance = datasets.load_tntp("siouxfalls")
     assert len(instance.network.to_dataframe()) == 76
-    assert instance.od.to_dataframe()["flow"].sum() == pytest.approx(360600.0)
+    assert instance.od["flow"].sum() == pytest.approx(360600.0)
 
 
 def test_best_known_flows_siouxfalls():

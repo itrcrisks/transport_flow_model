@@ -1,17 +1,13 @@
 #!/usr/bin/env python
 """Measure what evaluating the relative gap costs per assignment iteration.
 
-:func:`transport_flow_model.relative_gap` loops in Python over unique
-origins, calling :func:`transport_flow_model.core.shortest_paths_from` once
-per origin. An iterative equilibrium method builds equivalent shortest-path
-trees inside ``core.allocate`` for its all-or-nothing step, so checking
-convergence every iteration repeats that work.
-
-:func:`relative_gap` now asks for every OD pair in one
+:func:`transport_flow_model.relative_gap` asks for every OD pair in one
 :func:`transport_flow_model.core.skim` call, which parses the network once
-and builds one tree per origin. The ``loop`` column below still times the
-per-origin ``shortest_paths_from`` calls it used to make, as a reference
-point for how much that cost.
+and builds one tree per origin. An iterative equilibrium method builds
+equivalent shortest-path trees inside ``core.allocate`` for its
+all-or-nothing step, so checking convergence every iteration repeats that
+work. (It used to call the extension once per origin, re-parsing the network
+each time; that entry point has since been removed.)
 
 The two halves of an iteration are measured separately:
 
@@ -95,7 +91,6 @@ def measure(name: str, *, repeats: int) -> dict:
         Demand,
         Network,
         assign,
-        core,
         datasets,
         relative_gap,
     )
@@ -110,7 +105,6 @@ def measure(name: str, *, repeats: int) -> dict:
 
     aon_times = []
     gap_times = []
-    tree_times = []
     msa_times = []
     gap = None
     msa_gap = None
@@ -122,14 +116,6 @@ def measure(name: str, *, repeats: int) -> dict:
         start = time.perf_counter()
         gap = relative_gap(network, demand, result, distance_cost=distance_cost)
         gap_times.append(time.perf_counter() - start)
-
-        # What the same trees cost one origin at a time, as relative_gap
-        # used to ask for them.
-        links = network.to_table()
-        start = time.perf_counter()
-        for origin in origins:
-            core.shortest_paths_from(links, int(origin), directed=True)
-        tree_times.append(time.perf_counter() - start)
 
         # A real iterative method, whose gap costs nothing extra.
         start = time.perf_counter()
@@ -146,7 +132,6 @@ def measure(name: str, *, repeats: int) -> dict:
 
     t_aon = statistics.median(aon_times)
     t_gap = statistics.median(gap_times)
-    t_trees = statistics.median(tree_times)
     t_msa = statistics.median(msa_times)
     return {
         "instance": name,
@@ -157,7 +142,6 @@ def measure(name: str, *, repeats: int) -> dict:
         "repeats": repeats,
         "aon_s": t_aon,
         "gap_s": t_gap,
-        "per_origin_loop_s": t_trees,
         "msa_s_per_pass": t_msa,
         "msa_passes": MSA_PASSES,
         "msa_gap": msa_gap,
@@ -169,14 +153,14 @@ def measure(name: str, *, repeats: int) -> dict:
 
 def render(rows: list[dict]) -> str:
     header = (
-        "| instance | links | origins | AON (s) | gap (s) | loop (s) | "
+        "| instance | links | origins | AON (s) | gap (s) | "
         "gap / AON | gap share of iteration | msa (ms/pass) |"
     )
     lines = [header, "| --- " * 9 + "|"]
     for row in rows:
         lines.append(
             f"| {row['instance']} | {row['n_links']} | {row['n_origins']} | "
-            f"{row['aon_s']:.4f} | {row['gap_s']:.4f} | {row['per_origin_loop_s']:.4f} | "
+            f"{row['aon_s']:.4f} | {row['gap_s']:.4f} | "
             f"{row['gap_vs_aon']:.2f}x | {row['gap_share_of_iteration']:.0%} | "
             f"{row['msa_s_per_pass'] * 1e3:.2f} |"
         )

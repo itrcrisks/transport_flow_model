@@ -21,9 +21,9 @@ def links():
     # direct AD (cost 5). C -> D uses CD (cost 2).
     return pd.DataFrame(
         {
-            "edge_from": ["A", "B", "A", "C", "A"],
-            "edge_to": ["B", "D", "C", "D", "D"],
-            "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+            "from_node": ["A", "B", "A", "C", "A"],
+            "to_node": ["B", "D", "C", "D", "D"],
+            "link_id": ["AB", "BD", "AC", "CD", "AD"],
             "cost": [1, 1, 2, 2, 5],
             "capacity": [100, 100, 100, 100, 100],
         }
@@ -36,7 +36,7 @@ def od():
         {
             "origin_id": ["A", "C"],
             "destination_id": ["D", "D"],
-            "value": [10.0, 3.0],
+            "flow": [10.0, 3.0],
         }
     )
 
@@ -49,13 +49,13 @@ def _run(links, od, scenarios, **kwargs):
 
 def _records(table, sort=("origin_id", "destination_id")):
     frame = table.to_pandas()
-    if "edge_path" in frame:
-        frame["edge_path"] = frame["edge_path"].map(list)
+    if "link_path" in frame:
+        frame["link_path"] = frame["link_path"].map(list)
     return frame.sort_values(list(sort)).to_dict("records")
 
 
 def _link_flows(result):
-    return result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+    return result.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 
 
 def test_baseline_paths(links, od):
@@ -65,14 +65,14 @@ def test_baseline_paths(links, od):
             "origin_id": "A",
             "destination_id": "D",
             "flow": 10,
-            "edge_path": ["AB", "BD"],
+            "link_path": ["AB", "BD"],
             "cost": 2,
         },
         {
             "origin_id": "C",
             "destination_id": "D",
             "flow": 3,
-            "edge_path": ["CD"],
+            "link_path": ["CD"],
             "cost": 2,
         },
     ]
@@ -85,7 +85,7 @@ def test_removal_only_unchanged(links, od):
             "origin_id": "A",
             "destination_id": "D",
             "flow": 10,
-            "edge_path": ["AC", "CD"],
+            "link_path": ["AC", "CD"],
             "cost": 4,
         }
     ]
@@ -94,7 +94,7 @@ def test_removal_only_unchanged(links, od):
         "origin_id",
         "destination_id",
         "flow",
-        "edge_path",
+        "link_path",
         "cost",
     ]
 
@@ -111,7 +111,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
             "origin_id": "A",
             "destination_id": "D",
             "flow": 10,
-            "edge_path": ["AD"],
+            "link_path": ["AD"],
             "cost": 5,
         }
     ]
@@ -120,7 +120,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
             "origin_id": "C",
             "destination_id": "D",
             "flow": 3,
-            "edge_path": ["CD"],
+            "link_path": ["CD"],
             "cost": 10,
         }
     ]
@@ -145,7 +145,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
     ]
     assert _link_flows(result) == {"AB": 0, "BD": 0, "AC": 0, "CD": 3, "AD": 10}
     # The scenario link table carries the changed cost.
-    costs = result.link_flows.to_pandas().set_index("edge_id")["cost"].to_dict()
+    costs = result.link_flows.to_pandas().set_index("link_id")["cost"].to_dict()
     assert costs == {"AB": 1, "BD": 1, "AC": 2, "CD": 10, "AD": 5}
 
     summary = results.summary().to_pylist()
@@ -189,7 +189,7 @@ def test_cost_only_scenario_reprices_kept_paths(links, od):
             "origin_id": "C",
             "destination_id": "D",
             "flow": 3,
-            "edge_path": ["CD"],
+            "link_path": ["CD"],
             "cost": 4,
         }
     ]
@@ -217,14 +217,14 @@ def test_reroute_changed_moves_flow_off_expensive_link(links, od):
             "origin_id": "A",
             "destination_id": "D",
             "flow": 10,
-            "edge_path": ["AB", "BD"],
+            "link_path": ["AB", "BD"],
             "cost": 11,
         }
     ]
     assert kept.losses.to_pylist()[0]["rerouting_loss"] == 90  # 10 trips, 9 more each
     assert _link_flows(kept)["BD"] == 10
 
-    results = _run(links, od, [scenario], reroute_changed=True)
+    results = _run(links, od, [scenario], on_cost_change="reroute")
     (moved,) = results.results
     assert moved.repriced.num_rows == 0
     assert _records(moved.rerouted) == [
@@ -232,7 +232,7 @@ def test_reroute_changed_moves_flow_off_expensive_link(links, od):
             "origin_id": "A",
             "destination_id": "D",
             "flow": 10,
-            "edge_path": ["AC", "CD"],
+            "link_path": ["AC", "CD"],
             "cost": 4,
         }
     ]
@@ -254,8 +254,8 @@ def test_reroute_changed_keeps_link_available(links, od):
     # BD gets dearer but its path is still the cheapest: the rerouted flow
     # goes back onto it.
     scenario = Scenario.from_changes("s", cost={"BD": 2})
-    (result,) = _run(links, od, [scenario], reroute_changed=True)
-    assert _records(result.rerouted)[0]["edge_path"] == ["AB", "BD"]
+    (result,) = _run(links, od, [scenario], on_cost_change="reroute")
+    assert _records(result.rerouted)[0]["link_path"] == ["AB", "BD"]
     assert _records(result.rerouted)[0]["cost"] == 3
     assert _link_flows(result)["BD"] == 10
 
@@ -272,7 +272,7 @@ def test_scale_matches_value(links, od):
     for name in ("rerouted", "repriced", "losses", "link_flows", "isolated"):
         assert getattr(value_result, name).equals(getattr(scale_result, name)), name
     # CD at 4 makes A-C-D (cost 6) dearer than AD (cost 5).
-    assert _records(value_result.rerouted)[0]["edge_path"] == ["AD"]
+    assert _records(value_result.rerouted)[0]["link_path"] == ["AD"]
 
 
 def test_link_delta_constructors_equivalent():
@@ -303,14 +303,14 @@ def test_capacity_constrained_with_kept_flows(links, od):
             "origin_id": "A",
             "destination_id": "D",
             "flow": 3,
-            "edge_path": ["AC", "CD"],
+            "link_path": ["AC", "CD"],
             "cost": 5,
         },
         {
             "origin_id": "A",
             "destination_id": "D",
             "flow": 7,
-            "edge_path": ["AD"],
+            "link_path": ["AD"],
             "cost": 8,
         },
     ]
@@ -325,11 +325,11 @@ def test_capacity_constrained_reroute_changed_respects_capacity(links, od):
     # because CD's cost changed) compete for CD's capacity of 6.
     links = links.assign(capacity=[100, 100, 100, 6, 100], cost=[1, 1, 2, 2, 50])
     scenario = Scenario.from_changes("s", remove=["BD"], cost_scale={"CD": 1.5})
-    (result,) = _run(links, od, [scenario], reroute_changed=True)
+    (result,) = _run(links, od, [scenario], on_cost_change="reroute")
     flows = _link_flows(result)
     assert flows["CD"] <= 6 + 1e-9
     total = result.rerouted.to_pandas()["flow"].sum()
-    isolated = result.isolated.to_pandas()["value"].sum()
+    isolated = result.isolated.to_pandas()["flow"].sum()
     assert total + isolated == pytest.approx(13.0)
     assert result.repriced.num_rows == 0
     assert total < 13.0  # CD cannot carry everything
@@ -345,7 +345,7 @@ def test_unconstrained_capacity_ignored(links, od):
         base=base,
         capacity_constrained=False,
     ).results
-    assert _records(result.rerouted)[0]["edge_path"] == ["AD"]
+    assert _records(result.rerouted)[0]["link_path"] == ["AD"]
     assert _records(result.rerouted)[0]["cost"] == 3
 
 
@@ -404,7 +404,7 @@ def test_unsupported_attribute_and_id_type(links, od):
             od,
             [Scenario("s", (LinkDelta("CD", "capacity", scale=0.5),))],
         )
-    with pytest.raises(ValueError, match="edge_id type"):
+    with pytest.raises(ValueError, match="link_id type"):
         _run(links, od, [Scenario.from_changes("s", cost={1: 2.0})])
 
 
@@ -421,15 +421,15 @@ def test_network_without_cost_column(od):
     # The core defaults missing costs to 1; scale applies to that default.
     links = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "A"],
-            "edge_to": ["B", "D", "D"],
-            "edge_id": ["AB", "BD", "AD"],
+            "from_node": ["A", "B", "A"],
+            "to_node": ["B", "D", "D"],
+            "link_id": ["AB", "BD", "AD"],
         }
     )
     od = od.iloc[:1]
     network = Network(links)
     base = assign(network, Demand(od), include_paths=True)
-    assert base.paths.to_pylist()[0]["edge_path"] == ["AD"]
+    assert base.paths.to_pylist()[0]["link_path"] == ["AD"]
     (result,) = disrupt(
         network, [Scenario.from_changes("s", cost_scale={"AD": 4})], base=base
     ).results
@@ -438,7 +438,7 @@ def test_network_without_cost_column(od):
         network,
         [Scenario.from_changes("s", cost_scale={"AD": 4})],
         base=base,
-        reroute_changed=True,
+        on_cost_change="reroute",
     ).results
-    assert moved.rerouted.to_pylist()[0]["edge_path"] == ["AB", "BD"]
+    assert moved.rerouted.to_pylist()[0]["link_path"] == ["AB", "BD"]
     assert moved.losses.to_pylist()[0]["rerouting_loss"] == 10  # 10 trips, 1 more each

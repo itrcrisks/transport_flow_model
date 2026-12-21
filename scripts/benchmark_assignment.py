@@ -269,7 +269,7 @@ def run_case(case: dict) -> dict:
         gap = relative_gap(network, demand, result, distance_cost=distance_cost)
     except ValueError:
         gap = None
-    gap_trajectory = [g for g in result.gap_history] or (
+    gap_trajectory = list(getattr(result.report, "gap_history", ())) or (
         [gap] if gap is not None else []
     )
     # Per-iteration timings are not recorded by backends (yet): spread the
@@ -279,7 +279,7 @@ def run_case(case: dict) -> dict:
 
     ru_maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_bytes = ru_maxrss if sys.platform == "darwin" else ru_maxrss * 1024
-    unassigned = result.unassigned["value"]
+    unassigned = result.unassigned["flow"]
     return {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "instance": case["instance"],

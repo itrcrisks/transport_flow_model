@@ -21,9 +21,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B", "A", "C", "A"],
-                "edge_to": ["B", "D", "C", "D", "D"],
-                "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+                "from_node": ["A", "B", "A", "C", "A"],
+                "to_node": ["B", "D", "C", "D", "D"],
+                "link_id": ["AB", "BD", "AC", "CD", "AD"],
                 "cost": [1.0, 1.0, 2.0, 2.0, 5.0],
                 "minutes": [3.0, 4.0, 5.0, 6.0, 20.0],
                 "km": [1.0, 2.0, 1.5, 2.5, None],
@@ -40,7 +40,7 @@ def demand():
             {
                 "origin_id": ["A", "C"],
                 "destination_id": ["D", "D"],
-                "value": [10.0, 3.0],
+                "flow": [10.0, 3.0],
             }
         )
     )
@@ -74,7 +74,7 @@ def test_missing_values_count_as_zero(network):
             "origin_id": ["A"],
             "destination_id": ["D"],
             "flow": [1.0],
-            "edge_path": [["AD"]],
+            "link_path": [["AD"]],
             "cost": [5.0],
         }
     )
@@ -88,7 +88,7 @@ def test_unknown_link_is_an_error(network):
             "origin_id": ["A"],
             "destination_id": ["D"],
             "flow": [1.0],
-            "edge_path": [["XX"]],
+            "link_path": [["XX"]],
             "cost": [5.0],
         }
     )

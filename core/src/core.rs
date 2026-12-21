@@ -31,15 +31,15 @@ pub struct OdFlow {
     pub origin: usize,
     pub destination: usize,
     pub flow: f64,
-    pub edge_path: Vec<usize>,
+    pub link_path: Vec<usize>,
     pub cost: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeFlow {
-    pub edge_id: usize,
-    pub edge_from: usize,
-    pub edge_to: usize,
+    pub link_id: usize,
+    pub from_node: usize,
+    pub to_node: usize,
     pub cost: f64,
     pub capacity: Option<f64>,
     pub flow: f64,
@@ -273,6 +273,7 @@ impl<'a> Graph<'a> {
         self.first_out.len() - 1
     }
 
+    #[cfg(test)]
     fn shortest_path(
         &self,
         origin: usize,
@@ -380,6 +381,7 @@ impl<'a> Graph<'a> {
         }
     }
 
+    #[cfg(test)]
     /// Least cost from `origin` to every node (infinite where unreachable).
     fn costs_from(&self, origin: usize) -> Vec<f64> {
         let mut buffers = SearchBuffers::new(self.node_count());
@@ -417,8 +419,8 @@ impl<'a> Graph<'a> {
         path
     }
 
-    fn edge_path_ids(&self, edge_path: &[usize]) -> Vec<usize> {
-        edge_path
+    fn edge_path_ids(&self, link_path: &[usize]) -> Vec<usize> {
+        link_path
             .iter()
             .map(|edge_index| self.edges[*edge_index].id)
             .collect()
@@ -432,7 +434,7 @@ struct Route {
     flow: f64,
     /// Shared with every other pair from the same origin to the same
     /// destination in the same round.
-    edge_path: Arc<Vec<usize>>,
+    link_path: Arc<Vec<usize>>,
     cost: f64,
 }
 
@@ -442,12 +444,13 @@ impl Route {
             origin: self.origin,
             destination: self.destination,
             flow: self.flow,
-            edge_path: graph.edge_path_ids(&self.edge_path),
+            link_path: graph.edge_path_ids(&self.link_path),
             cost: self.cost,
         }
     }
 }
 
+#[cfg(test)]
 pub fn shortest_path(
     edges: &[Edge],
     origin: usize,
@@ -459,20 +462,6 @@ pub fn shortest_path(
     graph
         .shortest_path(origin, destination, residual_capacity)
         .map(|(path, cost)| (graph.edge_path_ids(&path), cost))
-}
-
-/// Return (node_id, cost) for every node reachable from `origin`.
-pub fn shortest_paths_from(edges: &[Edge], origin: usize, directed: bool) -> Vec<(usize, f64)> {
-    let graph = Graph::new(edges, directed);
-    if origin >= graph.node_count() {
-        return Vec::new();
-    }
-    graph
-        .costs_from(origin)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, cost)| cost.is_finite())
-        .collect()
 }
 
 /// Least-cost travel time for each `(origin, destination)` pair.
@@ -661,6 +650,7 @@ pub(crate) fn with_threads<R: Send>(threads: Option<usize>, body: impl FnOnce() 
     }
 }
 
+#[cfg(test)]
 pub fn disrupt(
     edges: &[Edge],
     existing_flows: &[OdFlow],
@@ -678,6 +668,7 @@ pub fn disrupt(
     )
 }
 
+#[cfg(test)]
 /// Like [`disrupt`], but flows whose path uses any of `reroute_edges` are
 /// also released and reallocated. Unlike failed edges, reroute edges stay
 /// available to the reallocation (e.g. links whose cost changed).
@@ -690,7 +681,7 @@ pub fn disrupt_with_reroute_edges(
     directed: bool,
 ) -> DisruptionOutput {
     let max_known_edge_id = max_edge_id(edges, existing_flows);
-    let edge_flow_capacity = max_known_edge_id.map_or(0, |edge_id| edge_id + 1);
+    let edge_flow_capacity = max_known_edge_id.map_or(0, |link_id| link_id + 1);
     let current_edge_flows = flow_by_edge(existing_flows, edge_flow_capacity);
     let affected_edges = failed_edges
         .iter()
@@ -701,9 +692,9 @@ pub fn disrupt_with_reroute_edges(
     let affected_flows = existing_flows
         .iter()
         .filter(|flow| {
-            flow.edge_path
+            flow.link_path
                 .iter()
-                .any(|edge_id| affected_edge_flags.get(*edge_id).copied().unwrap_or(false))
+                .any(|link_id| affected_edge_flags.get(*link_id).copied().unwrap_or(false))
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -732,7 +723,7 @@ pub fn disrupt_with_preprocessed(
     let max_known_edge_id = [
         max_edge_id_in_paths(
             edges,
-            affected_flows.iter().map(|flow| flow.edge_path.as_slice()),
+            affected_flows.iter().map(|flow| flow.link_path.as_slice()),
         ),
         current_edge_flows
             .len()
@@ -870,11 +861,11 @@ fn allocate_unconstrained(
                 let mut unassigned = Vec::new();
                 for (demand, path) in origin_demands.iter().zip(paths) {
                     match path {
-                        Some((edge_path, cost)) => od_flows.push(OdFlow {
+                        Some((link_path, cost)) => od_flows.push(OdFlow {
                             origin: demand.origin,
                             destination: demand.destination,
                             flow: demand.flow,
-                            edge_path: graph.edge_path_ids(&edge_path),
+                            link_path: graph.edge_path_ids(&link_path),
                             cost,
                         }),
                         None => unassigned.push((*demand).clone()),
@@ -1016,7 +1007,7 @@ fn allocate_capacity_constrained(
         let mut routed = Vec::new();
         for item in pending {
             match item.path.clone() {
-                Some((edge_path, cost)) => routed.push((item, edge_path, cost)),
+                Some((link_path, cost)) => routed.push((item, link_path, cost)),
                 // No path with capacity left; whether there is one at all is
                 // settled below.
                 None => unassigned_rows.push((item.demand, UnassignedReason::Capacity)),
@@ -1033,18 +1024,18 @@ fn allocate_capacity_constrained(
         }
 
         let mut requested_by_edge = vec![0.0; edges.len()];
-        for (item, edge_path, _) in &routed {
-            for edge_index in edge_path.iter() {
+        for (item, link_path, _) in &routed {
+            for edge_index in link_path.iter() {
                 requested_by_edge[*edge_index] += item.demand.flow;
             }
         }
 
         let mut loaded_by_edge = vec![0.0; edges.len()];
         let mut next_pending = Vec::new();
-        for (item, edge_path, cost) in routed {
+        for (item, link_path, cost) in routed {
             let requested_flow = item.demand.flow;
             let mut assigned_flow = requested_flow;
-            for edge_index in edge_path.iter() {
+            for edge_index in link_path.iter() {
                 let requested_on_edge = requested_by_edge[*edge_index];
                 let available = residual_capacity[*edge_index];
                 if requested_on_edge > available + CAPACITY_EPSILON {
@@ -1059,7 +1050,7 @@ fn allocate_capacity_constrained(
             // round's search. Leaving out tiny shares would leave it with a
             // sliver of capacity that keeps attracting the same pairs, round
             // after round, without ever filling.
-            for edge_index in edge_path.iter() {
+            for edge_index in link_path.iter() {
                 loaded_by_edge[*edge_index] += assigned_flow;
             }
             stats.flow_loaded += assigned_flow;
@@ -1070,7 +1061,7 @@ fn allocate_capacity_constrained(
                 let rows = rows_by_pair.entry(pair).or_default();
                 match rows
                     .iter()
-                    .find(|row| allocated_rows[**row].edge_path == edge_path)
+                    .find(|row| allocated_rows[**row].link_path == link_path)
                 {
                     Some(row) => allocated_rows[*row].flow += assigned_flow,
                     None => {
@@ -1079,7 +1070,7 @@ fn allocate_capacity_constrained(
                             origin: item.demand.origin,
                             destination: item.demand.destination,
                             flow: assigned_flow,
-                            edge_path: Arc::clone(&edge_path),
+                            link_path: Arc::clone(&link_path),
                             cost,
                         });
                     }
@@ -1094,7 +1085,7 @@ fn allocate_capacity_constrained(
                         ..item.demand
                     },
                     original: item.original,
-                    path: Some((edge_path, cost)),
+                    path: Some((link_path, cost)),
                 });
             } else if residual_flow > CAPACITY_EPSILON {
                 report.flow_below_tolerance += residual_flow;
@@ -1168,14 +1159,14 @@ fn initial_residual_capacity(edges: &[Edge]) -> Vec<f64> {
 }
 
 fn network_flows_from_edges_and_od_flows(edges: &[Edge], od_flows: &[OdFlow]) -> Vec<EdgeFlow> {
-    let edge_flow_capacity = max_edge_id(edges, od_flows).map_or(0, |edge_id| edge_id + 1);
+    let edge_flow_capacity = max_edge_id(edges, od_flows).map_or(0, |link_id| link_id + 1);
     let flow_by_edge = flow_by_edge(od_flows, edge_flow_capacity);
     edges
         .iter()
         .map(|edge| EdgeFlow {
-            edge_id: edge.id,
-            edge_from: edge.from,
-            edge_to: edge.to,
+            link_id: edge.id,
+            from_node: edge.from,
+            to_node: edge.to,
             cost: edge.cost,
             capacity: edge.capacity,
             flow: edge.flow + flow_by_edge.get(edge.id).copied().unwrap_or(0.0),
@@ -1187,9 +1178,9 @@ fn edge_flows_from_edges(edges: &[Edge]) -> Vec<EdgeFlow> {
     edges
         .iter()
         .map(|edge| EdgeFlow {
-            edge_id: edge.id,
-            edge_from: edge.from,
-            edge_to: edge.to,
+            link_id: edge.id,
+            from_node: edge.from,
+            to_node: edge.to,
             cost: edge.cost,
             capacity: edge.capacity,
             flow: edge.flow,
@@ -1204,9 +1195,9 @@ fn edges_with_flows_removed_from_affected_paths(
 ) -> Vec<Edge> {
     let edge_flow_capacity = max_edge_id_in_paths(
         edges,
-        affected_flows.iter().map(|flow| flow.edge_path.as_slice()),
+        affected_flows.iter().map(|flow| flow.link_path.as_slice()),
     )
-    .map_or(0, |edge_id| edge_id + 1)
+    .map_or(0, |link_id| link_id + 1)
     .max(current_edge_flows.len());
     let affected_by_edge = flow_by_edge(affected_flows, edge_flow_capacity);
     let has_existing_edge_loads = edges.iter().any(|edge| edge.flow.abs() > CAPACITY_EPSILON);
@@ -1230,8 +1221,8 @@ fn edges_with_flows_removed_from_affected_paths(
 fn flow_by_edge(od_flows: &[OdFlow], edge_count: usize) -> Vec<f64> {
     let mut edge_flows = vec![0.0; edge_count];
     for od_flow in od_flows {
-        for edge_id in &od_flow.edge_path {
-            if let Some(flow) = edge_flows.get_mut(*edge_id) {
+        for link_id in &od_flow.link_path {
+            if let Some(flow) = edge_flows.get_mut(*link_id) {
                 *flow += od_flow.flow;
             }
         }
@@ -1431,10 +1422,10 @@ fn edge_flags(edge_ids: &[usize], max_edge_id: Option<usize>) -> Vec<bool> {
         .into_iter()
         .chain(max_edge_id)
         .max()
-        .map_or(0, |edge_id| edge_id + 1);
+        .map_or(0, |link_id| link_id + 1);
     let mut flags = vec![false; edge_count];
-    for edge_id in edge_ids {
-        if let Some(flag) = flags.get_mut(*edge_id) {
+    for link_id in edge_ids {
+        if let Some(flag) = flags.get_mut(*link_id) {
             *flag = true;
         }
     }
@@ -1452,7 +1443,7 @@ fn max_edge_id(edges: &[Edge], od_flows: &[OdFlow]) -> Option<usize> {
         .chain(
             od_flows
                 .iter()
-                .flat_map(|od_flow| od_flow.edge_path.iter().copied()),
+                .flat_map(|od_flow| od_flow.link_path.iter().copied()),
         )
         .max()
 }
@@ -1578,13 +1569,13 @@ mod tests {
             origin: 0,
             destination: 2,
             flow: 10.0,
-            edge_path: vec![0, 1],
+            link_path: vec![0, 1],
             cost: 2.0,
         }];
 
         let result = disrupt(&edges, &existing, &[0], true, true);
 
-        assert_eq!(result.rerouted_flows[0].edge_path, vec![2]);
+        assert_eq!(result.rerouted_flows[0].link_path, vec![2]);
         assert_eq!(result.rerouted_flows[0].cost, 5.0);
         assert!(result.isolated_od.is_empty());
         assert_eq!(result.losses[0].rerouting_loss, 30.0); // 10 trips, 3 more each
@@ -1603,12 +1594,12 @@ mod tests {
             origin: 0,
             destination: 2,
             flow: 10.0,
-            edge_path: vec![0, 1],
+            link_path: vec![0, 1],
             cost: 2.0,
         }];
 
         let result = disrupt_with_reroute_edges(&edges, &existing, &[], &[1], true, true);
-        assert_eq!(result.rerouted_flows[0].edge_path, vec![2]);
+        assert_eq!(result.rerouted_flows[0].link_path, vec![2]);
         assert_eq!(result.losses[0].initial_cost, 2.0);
         assert_eq!(result.losses[0].rerouting_loss, 30.0); // 10 trips, 3 more each
 
@@ -1619,7 +1610,7 @@ mod tests {
             edge(0, 2, 2, 5.0, Some(100.0)),
         ];
         let result = disrupt_with_reroute_edges(&edges, &existing, &[], &[1], true, true);
-        assert_eq!(result.rerouted_flows[0].edge_path, vec![0, 1]);
+        assert_eq!(result.rerouted_flows[0].link_path, vec![0, 1]);
         assert_eq!(result.rerouted_flows[0].cost, 4.0);
         assert_eq!(result.network_flows[1].flow, 10.0);
         assert_eq!(result.network_flows[2].flow, 0.0);
@@ -1641,7 +1632,7 @@ mod tests {
             origin: 0,
             destination: 2,
             flow: 10.0,
-            edge_path: vec![0, 1],
+            link_path: vec![0, 1],
             cost: 2.0,
         }];
 
@@ -1799,14 +1790,14 @@ mod tests {
                 origin: 0,
                 destination: 1,
                 flow: 6.0,
-                edge_path: vec![0],
+                link_path: vec![0],
                 cost: 2.0,
             },
             OdFlow {
                 origin: 0,
                 destination: 1,
                 flow: 4.0,
-                edge_path: vec![1, 2],
+                link_path: vec![1, 2],
                 cost: 4.0,
             },
         ];

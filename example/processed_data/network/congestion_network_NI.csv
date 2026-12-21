@@ -1,4 +1,4 @@
-edge_from,edge_to,edge_id,length_mile,initial_flow_speeds,min_flow_speeds,breakpoint_flows,combined_label,average_toll_cost,capacity
+from_node,to_node,link_id,length_mile,initial_flow_speeds,min_flow_speeds,breakpoint_flows,combined_label,average_toll_cost,capacity
 n_0,n_1,e_0,0.315094563496398,67.0,1.0,1200,M,0,144000.0
 n_1,n_2,e_1,0.5507843013429827,67.0,1.0,1200,M,0,144000.0
 n_2,n_3,e_2,0.19744901699287004,67.0,1.0,1200,M,0,72000.0

@@ -93,7 +93,7 @@ pub fn sweep(
                 paths
                     .flows()
                     .iter()
-                    .map(|flow| path_sum(&flow.edge_path, measure, &HashMap::new()))
+                    .map(|flow| path_sum(&flow.link_path, measure, &HashMap::new()))
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
@@ -238,11 +238,11 @@ fn evaluate(
         rows.dedup();
         for row in rows {
             let flow = &paths.flows()[row as usize];
-            if flow.edge_path.iter().any(|edge| failed.contains(edge)) {
+            if flow.link_path.iter().any(|edge| failed.contains(edge)) {
                 continue;
             }
             let cost_change = flow
-                .edge_path
+                .link_path
                 .iter()
                 .filter_map(|edge| cost_changes.get(edge).map(|cost| cost - edges[*edge].cost))
                 .fold(0.0, |total, value| total + value);
@@ -267,11 +267,11 @@ fn evaluate(
             let changes = &measure_changes[index];
             let mut new_total = 0.0;
             for flow in &output.rerouted_flows {
-                new_total += flow.flow * path_sum(&flow.edge_path, measure, changes);
+                new_total += flow.flow * path_sum(&flow.link_path, measure, changes);
             }
             for (flow, row) in repriced.iter().zip(&repriced_rows) {
                 let change = flow
-                    .edge_path
+                    .link_path
                     .iter()
                     .filter_map(|edge| changes.get(edge).map(|value| value - measure[*edge]))
                     .fold(0.0, |total, value| total + value);

@@ -1,4 +1,4 @@
-origin_id,destination_id,flow,edge_path,cost
+origin_id,destination_id,flow,link_path,cost
 AA,BB,25,"['XX', 'YY']",30
 AA,CC,75,['XX'],20
 BB,DD,50,['ZZ'],5

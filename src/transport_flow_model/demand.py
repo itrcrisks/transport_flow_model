@@ -1,7 +1,7 @@
 """Origin-destination demand for the v0 assignment API.
 
 :class:`Demand` stores demand in COO form — parallel ``origin_id``,
-``destination_id`` and ``value`` columns — as a :class:`pyarrow.Table`.
+``destination_id`` and ``flow`` columns — as a :class:`pyarrow.Table`.
 Identifiers refer to network nodes; where demand is defined between zones
 that differ from network nodes (e.g. split TNTP centroids), optional
 ``origin_zone`` / ``destination_zone`` columns carry the zone identifiers
@@ -18,9 +18,11 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from transport_flow_model.network import _renamed_hint
+
 #: Canonical demand table columns; ``origin_zone`` and ``destination_zone``
 #: are optional extras for zone<->node bookkeeping.
-DEMAND_COLUMNS = ("origin_id", "destination_id", "value")
+DEMAND_COLUMNS = ("origin_id", "destination_id", "flow")
 
 
 class Demand:
@@ -38,12 +40,15 @@ class Demand:
             )
         missing = [c for c in DEMAND_COLUMNS if c not in table.column_names]
         if missing:
-            raise ValueError(f"Missing required demand columns: {missing}")
-        if not pa.types.is_floating(table["value"].type):
+            raise ValueError(
+                f"Missing required demand columns: {missing}"
+                + _renamed_hint(table.column_names, {"value": "flow"})
+            )
+        if not pa.types.is_floating(table["flow"].type):
             table = table.set_column(
-                table.column_names.index("value"),
-                "value",
-                pc.cast(table["value"], pa.float64()),
+                table.column_names.index("flow"),
+                "flow",
+                pc.cast(table["flow"], pa.float64()),
             )
         self._table = table.combine_chunks()
 
@@ -53,7 +58,7 @@ class Demand:
         od: pd.DataFrame,
         columns: Mapping[str, str] | None = None,
     ) -> Demand:
-        """Build from a pandas dataframe of origin/destination/value rows."""
+        """Build from a pandas dataframe of origin/destination/flow rows."""
         return cls(od, columns=columns)
 
     @classmethod
@@ -72,10 +77,10 @@ class Demand:
             )
         if instance.od is None:
             raise ValueError("TNTPInstance has no trip matrix")
-        data = instance.od.to_dataframe(copy=True)
+        data = instance.od.copy()
         data["origin_zone"] = instance.zone_ids(data["origin_id"])
         data["destination_zone"] = instance.zone_ids(data["destination_id"])
-        return cls(data, columns={"flow": "value"})
+        return cls(data)
 
     def to_table(self) -> pa.Table:
         """The canonical demand table."""
@@ -92,7 +97,7 @@ class Demand:
     @property
     def total(self) -> float:
         """Total demand across all OD pairs."""
-        return pc.sum(self._table["value"]).as_py() or 0.0
+        return pc.sum(self._table["flow"]).as_py() or 0.0
 
     def prune(
         self, min_flow: float, *, redistribute: bool = True
@@ -114,12 +119,12 @@ class Demand:
         ...         {
         ...             "origin_id": ["A", "A", "A", "B"],
         ...             "destination_id": ["X", "Y", "Z", "X"],
-        ...             "value": [6.0, 3.0, 1.0, 0.5],
+        ...             "flow": [6.0, 3.0, 1.0, 0.5],
         ...         }
         ...     )
         ... )
         >>> pruned, report = demand.prune(2.0)
-        >>> pruned.to_table().to_pydict()["value"]
+        >>> pruned.to_table().to_pydict()["flow"]
         [6.666666666666667, 3.3333333333333335]
         >>> report
         PruneReport(pairs_dropped=2, flow_dropped=1.5, flow_moved=1.0, flow_lost=0.5)
@@ -128,21 +133,21 @@ class Demand:
             raise ValueError(f"min_flow must be at least 0, got {min_flow}")
         frame = self._table.to_pandas()
         keys = ["origin_id", "destination_id"]
-        pair_total = frame.groupby(keys, sort=False)["value"].transform("sum")
+        pair_total = frame.groupby(keys, sort=False)["flow"].transform("sum")
         small = (pair_total < min_flow).to_numpy()
         dropped = frame.loc[small]
         kept = frame.loc[~small].copy()
-        flow_dropped = float(dropped["value"].sum())
+        flow_dropped = float(dropped["flow"].sum())
         flow_moved = 0.0
         if redistribute and len(dropped) and len(kept):
-            dropped_by_origin = dropped.groupby("origin_id")["value"].sum()
-            kept_by_origin = kept.groupby("origin_id")["value"].sum()
+            dropped_by_origin = dropped.groupby("origin_id")["flow"].sum()
+            kept_by_origin = kept.groupby("origin_id")["flow"].sum()
             movable = dropped_by_origin[
                 dropped_by_origin.index.isin(kept_by_origin.index)
                 & (kept_by_origin.reindex(dropped_by_origin.index) > 0)
             ]
             factor = 1.0 + movable / kept_by_origin.reindex(movable.index)
-            kept["value"] = kept["value"] * kept["origin_id"].map(factor).fillna(1.0)
+            kept["flow"] = kept["flow"] * kept["origin_id"].map(factor).fillna(1.0)
             flow_moved = float(movable.sum())
         n_dropped = int(dropped[keys].drop_duplicates().shape[0])
         table = pa.Table.from_pandas(

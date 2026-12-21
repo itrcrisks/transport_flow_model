@@ -13,9 +13,9 @@ def main():
     # This represents a road network with 5 nodes (A, B, C, D, E)
     network_data = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "B", "B", "D"],
-            "edge_to": ["B", "C", "D", "A", "E"],
-            "edge_id": ["AB", "BC", "BD", "BA", "DE"],
+            "from_node": ["A", "B", "B", "B", "D"],
+            "to_node": ["B", "C", "D", "A", "E"],
+            "link_id": ["AB", "BC", "BD", "BA", "DE"],
             "cost": [5.0, 3.0, 4.0, 5.0, 6.0],  # Costs in km
         }
     )

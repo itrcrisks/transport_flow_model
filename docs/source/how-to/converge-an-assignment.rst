@@ -35,7 +35,7 @@ screening budget:
 ...     warnings.simplefilter("always")
 ...     screening = assign(network, demand, "msa", max_iterations=50)
 >>> print(str(caught[0].message))
-msa stopped after 50 passes at relative gap 1.573e-02, above the target 1.000e-04; max_iterations reached. Raise max_iterations or relax target_gap; provenance.relative_gap and gap_history record what was reached.
+msa stopped after 50 passes at relative gap 1.573e-02, above the target 1.000e-04; max_iterations reached. Raise max_iterations or relax target_gap; provenance.relative_gap and report.gap_history record what was reached.
 
 Either raise ``max_iterations``, relax ``target_gap``, or — if a screening
 run is what you wanted — silence the warning deliberately:
@@ -52,10 +52,10 @@ To fail loudly instead, promote it to an error with
 Choose a budget from the gap history
 ------------------------------------
 
-``gap_history`` records the trajectory, which is how you pick a budget
+``report.gap_history`` records the trajectory, which is how you pick a budget
 without guessing:
 
->>> [f"{gap:.3e}" for gap in screening.gap_history[:3]]
+>>> [f"{gap:.3e}" for gap in screening.report.gap_history[:3]]
 ['8.821e+00', '1.474e+00', '9.609e-01']
 
 Cap the wall clock instead
@@ -75,7 +75,7 @@ Use a different volume-delay curve
 ----------------------------------
 
 Pass any :class:`~transport_flow_model.costs.CostFunction` as
-``cost_function``, or name one from a config file (see
+``cost_model``, or name one from a config file (see
 :doc:`run-from-a-config`).
 
 >>> from transport_flow_model import Conical
@@ -83,7 +83,7 @@ Pass any :class:`~transport_flow_model.costs.CostFunction` as
 >>> with warnings.catch_warnings():
 ...     warnings.simplefilter("ignore", category=UserWarning)
 ...     conical_result = assign(
-...         network, demand, "msa", cost_function=conical, max_iterations=200
+...         network, demand, "msa", cost_model=conical, max_iterations=200
 ...     )
 >>> f"{conical_result.provenance.relative_gap:.3e}"
 '3.156e-03'
@@ -92,7 +92,7 @@ Pass any :class:`~transport_flow_model.costs.CostFunction` as
 :func:`~transport_flow_model.relative_gap` defaults to BPR, so passing the
 curve is not optional if you assigned with something else:
 
->>> f"{relative_gap(network, demand, conical_result, cost_function=conical):.3e}"
+>>> f"{relative_gap(network, demand, conical_result, cost_model=conical):.3e}"
 '3.156e-03'
 
 Omitting it silently measures a different model — the same flows score an
@@ -120,9 +120,9 @@ cost function in its own right, so ``"msa"`` and
 >>> with warnings.catch_warnings():
 ...     warnings.simplefilter("ignore", category=UserWarning)
 ...     priced_result = assign(
-...         network, demand, "msa", cost_function=priced, max_iterations=200
+...         network, demand, "msa", cost_model=priced, max_iterations=200
 ...     )
->>> f"{relative_gap(network, demand, priced_result, cost_function=priced):.3e}"
+>>> f"{relative_gap(network, demand, priced_result, cost_model=priced):.3e}"
 '3.859e-03'
 
 Its ``value_of_time``, ``per_km`` (with a ``length`` column),

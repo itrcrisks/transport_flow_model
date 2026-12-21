@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from transport_flow_model.model import Network
+from transport_flow_model import Network
 from transport_flow_model.radiation import (
     RadiationModel,
     radiation_flows,
@@ -25,9 +25,9 @@ def simple_network():
     """
     network_data = pd.DataFrame(
         {
-            "edge_from": ["A", "B", "B", "B", "D"],
-            "edge_to": ["B", "C", "D", "A", "E"],
-            "edge_id": ["AB", "BC", "BD", "BA", "DE"],
+            "from_node": ["A", "B", "B", "B", "D"],
+            "to_node": ["B", "C", "D", "A", "E"],
+            "link_id": ["AB", "BC", "BD", "BA", "DE"],
             "cost": [1.0, 1.0, 1.0, 1.0, 1.0],
         }
     )
@@ -219,9 +219,9 @@ def test_error_on_insufficient_zones():
     """Test that error is raised if fewer than 2 zones provided."""
     network_data = pd.DataFrame(
         {
-            "edge_from": ["A", "B"],
-            "edge_to": ["B", "A"],
-            "edge_id": ["AB", "BA"],
+            "from_node": ["A", "B"],
+            "to_node": ["B", "A"],
+            "link_id": ["AB", "BA"],
             "cost": [1.0, 1.0],
         }
     )
@@ -436,11 +436,11 @@ def test_flows_returns_demand_ready_table(simple_network):
     assert set(flows.columns) == {
         "origin_id",
         "destination_id",
-        "value",
+        "flow",
         "origin_node_id",
         "destination_node_id",
     }
-    totals = flows.groupby("origin_id")["value"].sum()
+    totals = flows.groupby("origin_id")["flow"].sum()
     assert totals[1] == pytest.approx(100)
     assert totals[2] == pytest.approx(50)
 
@@ -449,9 +449,9 @@ def test_directed_impedance():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B"],
-                "edge_to": ["B", "C"],
-                "edge_id": ["AB", "BC"],
+                "from_node": ["A", "B"],
+                "to_node": ["B", "C"],
+                "link_id": ["AB", "BC"],
                 "cost": [1.0, 2.0],
             }
         )
@@ -553,3 +553,30 @@ def test_alpha_validation():
         radiation_probabilities(d, np.ones(2), alpha=0.0)
     with pytest.raises(ValueError):
         radiation_probabilities(d, np.ones(2), alpha=0.5, normalisation="finite")
+
+
+def test_impedance_matrix_by_hand():
+    """Shortest-path costs between zone nodes: repeats, unreachable pairs,
+    missing costs (counted as 1) and integer node ids, in small batches."""
+    links = pd.DataFrame(
+        {
+            "from_node": [1, 2, 1, 7],
+            "to_node": [2, 3, 3, 8],
+            "link_id": ["a", "b", "c", "d"],
+            "cost": [1.0, None, 5.0, 2.0],
+        }
+    )
+    rad = RadiationModel(Network(links))
+    inf = np.inf
+    np.testing.assert_array_equal(
+        rad.impedance_matrix([1, 3, 7, 1], directed=True, chunk_size=2),
+        [
+            [0.0, 2.0, inf, 0.0],
+            [inf, 0.0, inf, inf],
+            [inf, inf, 0.0, inf],
+            [0.0, 2.0, inf, 0.0],
+        ],
+    )
+    np.testing.assert_array_equal(rad.impedance_matrix([3, 8, 1])[0], [0.0, inf, 2.0])
+    with pytest.raises(ValueError, match="not found in network"):
+        rad.impedance_matrix([1, 99])

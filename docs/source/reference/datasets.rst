@@ -64,8 +64,8 @@ Load an instance as ``Network`` and ``OD`` objects with :func:`load_tntp`:
 (24, 24, 76)
 >>> network = instance.network.to_dataframe()
 >>> list(network.columns)
-['edge_from', 'edge_to', 'edge_id', 'capacity', 'cost', 'alpha', 'beta', 'length', 'speed', 'toll', 'link_type']
->>> float(instance.od.to_dataframe()["flow"].sum())
+['from_node', 'to_node', 'link_id', 'capacity', 'cost', 'alpha', 'beta', 'length', 'speed', 'toll', 'link_type']
+>>> float(instance.od["flow"].sum())
 360600.0
 
 ``cost`` is the link free-flow time; ``alpha`` and ``beta`` are the BPR
@@ -101,7 +101,7 @@ as regression fixtures:
 
 >>> flows = datasets.best_known_flows("siouxfalls")
 >>> list(flows.columns)
-['edge_from', 'edge_to', 'flow', 'cost']
+['from_node', 'to_node', 'flow', 'cost']
 
 ``datasets.BEST_KNOWN`` records the Beckmann user-equilibrium objective
 evaluated on those flows (the published link costs are reproduced by the BPR

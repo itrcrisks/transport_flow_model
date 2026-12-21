@@ -28,9 +28,9 @@ def parallel_network():
     return Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1],
-                "edge_to": [2, 2],
-                "edge_id": [0, 1],
+                "from_node": [1, 1],
+                "to_node": [2, 2],
+                "link_id": [0, 1],
                 "cost": [1.0, 2.0],
             }
         )
@@ -40,7 +40,7 @@ def parallel_network():
 @pytest.fixture()
 def unit_demand():
     return Demand.from_dataframe(
-        pd.DataFrame({"origin_id": [1], "destination_id": [2], "value": [10.0]})
+        pd.DataFrame({"origin_id": [1], "destination_id": [2], "flow": [10.0]})
     )
 
 
@@ -61,7 +61,7 @@ def test_gap_accepts_assignment_result(parallel_network, unit_demand):
 
 def test_unreachable_destination_raises(parallel_network):
     demand = Demand.from_dataframe(
-        pd.DataFrame({"origin_id": [2], "destination_id": [1], "value": [1.0]})
+        pd.DataFrame({"origin_id": [2], "destination_id": [1], "flow": [1.0]})
     )
     with pytest.raises(ValueError, match="unreachable"):
         relative_gap(parallel_network, demand, [0.0, 0.0])
@@ -69,7 +69,7 @@ def test_unreachable_destination_raises(parallel_network):
 
 def test_zero_demand_raises(parallel_network):
     demand = Demand.from_dataframe(
-        pd.DataFrame({"origin_id": [1], "destination_id": [2], "value": [0.0]})
+        pd.DataFrame({"origin_id": [1], "destination_id": [2], "flow": [0.0]})
     )
     with pytest.raises(ValueError, match="zero"):
         relative_gap(parallel_network, demand, [0.0, 0.0])
@@ -93,7 +93,7 @@ def test_link_costs_accepts_an_explicit_cost_function(siouxfalls):
     flows = np.arange(network.n_links, dtype="float64")
     cost_function = Conical.from_network(network)
     np.testing.assert_array_equal(
-        link_costs(network, flows, cost_function=cost_function),
+        link_costs(network, flows, cost_model=cost_function),
         cost_function.travel_time(flows),
     )
 
@@ -107,7 +107,7 @@ def test_relative_gap_with_no_cost_function_matches_todays_bpr_result(
         parallel_network,
         unit_demand,
         flows,
-        cost_function=BPR.from_network(parallel_network),
+        cost_model=BPR.from_network(parallel_network),
     )
     assert gap_default == gap_explicit
 
@@ -120,9 +120,9 @@ def test_relative_gap_accepts_an_explicit_cost_function():
     network = Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1],
-                "edge_to": [2, 2],
-                "edge_id": [0, 1],
+                "from_node": [1, 1],
+                "to_node": [2, 2],
+                "link_id": [0, 1],
                 "cost": [1.0, 1.0],
                 "capacity": [100.0, 10.0],
                 "alpha": [0.15, 0.15],
@@ -131,7 +131,7 @@ def test_relative_gap_accepts_an_explicit_cost_function():
         )
     )
     demand = Demand.from_dataframe(
-        pd.DataFrame({"origin_id": [1], "destination_id": [2], "value": [10.0]})
+        pd.DataFrame({"origin_id": [1], "destination_id": [2], "flow": [10.0]})
     )
     cost_function = Conical.from_network(network)
     flows = [6.0, 4.0]
@@ -140,7 +140,7 @@ def test_relative_gap_accepts_an_explicit_cost_function():
     min_cost = float(demand.total * min(t))
     expected = (total_cost - min_cost) / min_cost
     assert relative_gap(
-        network, demand, flows, cost_function=cost_function
+        network, demand, flows, cost_model=cost_function
     ) == pytest.approx(expected)
 
 
@@ -148,7 +148,7 @@ def test_bpr_link_costs_match_published_costs(siouxfalls):
     network, _ = siouxfalls
     published = datasets.best_known_flows("siouxfalls")
     merged = network.to_dataframe().merge(
-        published, on=["edge_from", "edge_to"], suffixes=("_free", "")
+        published, on=["from_node", "to_node"], suffixes=("_free", "")
     )
     costs = link_costs(network, merged["flow"].to_numpy())
     np.testing.assert_allclose(costs, merged["cost"].to_numpy(), rtol=1e-12)
@@ -158,7 +158,7 @@ def test_published_siouxfalls_flows_are_at_equilibrium(siouxfalls):
     network, demand = siouxfalls
     published = datasets.best_known_flows("siouxfalls")
     merged = network.to_dataframe().merge(
-        published, on=["edge_from", "edge_to"], suffixes=("_free", "")
+        published, on=["from_node", "to_node"], suffixes=("_free", "")
     )
     gap = relative_gap(network, demand, merged["flow"].to_numpy())
     assert abs(gap) < 1e-10

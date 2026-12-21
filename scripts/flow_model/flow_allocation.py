@@ -49,13 +49,11 @@ def main(config: RunConfig):
     whole_numbers_as_int(result.link_flows.to_pandas()).to_csv(
         results_folder / "network_edge_total_flows.csv", index=False
     )
-    whole_numbers_as_int(
-        result.unassigned.to_pandas()
-        .drop(columns="reason")
-        .rename(columns={"value": "flow"})
-    ).to_csv(results_folder / "unassigned_od_flows.csv", index=False)
+    whole_numbers_as_int(result.unassigned.to_pandas().drop(columns="reason")).to_csv(
+        results_folder / "unassigned_od_flows.csv", index=False
+    )
     od_flows = whole_numbers_as_int(result.paths.to_pandas())
-    od_flows["edge_path"] = od_flows["edge_path"].map(list)
+    od_flows["link_path"] = od_flows["link_path"].map(list)
     od_flows.to_csv(results_folder / "od_flows.csv", index=False)
 
 

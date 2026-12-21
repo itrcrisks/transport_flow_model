@@ -1,7 +1,13 @@
 """Transport flow model: network assignment and disruption analysis."""
 
 from . import datasets, io
-from .assignment import AssignmentResult, Provenance, assign
+from .assignment import (
+    AssignmentResult,
+    LoadingReport,
+    MSAReport,
+    Provenance,
+    assign,
+)
 from .config import RunConfig, load_config
 from .constraints import (
     aggregate_od,
@@ -18,13 +24,11 @@ from .disruption import (
     DisruptionResults,
     LinkDelta,
     Scenario,
-    ScenarioDetail,
     ScenarioResult,
     SweepResult,
     disrupt,
     sweep,
 )
-from .model import compute_losses
 from .network import Network
 from .paths import LinkPathIndex, paths_to_ids, paths_to_index, sum_link_attributes
 from .radiation import RadiationModel, radiation_flows, radiation_probabilities
@@ -48,13 +52,14 @@ __all__ = [
     "LinkCostModel",
     "LinkDelta",
     "LinkPathIndex",
+    "LoadingReport",
+    "MSAReport",
     "Network",
     "Provenance",
     "PruneReport",
     "RadiationModel",
     "RunConfig",
     "Scenario",
-    "ScenarioDetail",
     "ScenarioResult",
     "SpeedFlow",
     "SweepResult",
@@ -65,7 +70,6 @@ __all__ = [
     "beckmann_objective",
     "calibrate_radiation",
     "common_part_of_commuters",
-    "compute_losses",
     "datasets",
     "disrupt",
     "io",

@@ -28,7 +28,7 @@ DATA = Path(__file__).parent / "data"
 def published(name):
     """A network and its published best-known link flows, in link order.
 
-    Flows are merged on ``edge_from``/``edge_to`` as
+    Flows are merged on ``from_node``/``to_node`` as
     ``tests/test_convergence.py`` does, after mapping split centroid nodes
     back to their TNTP zone ids — anaheim splits centroids, so 59 of its 914
     links would otherwise fail to match the published flow file.
@@ -36,11 +36,11 @@ def published(name):
     instance = datasets.load_tntp(name)
     network = Network.from_tntp(instance)
     frame = network.to_dataframe()
-    frame["edge_from"] = instance.zone_ids(frame["edge_from"])
-    frame["edge_to"] = instance.zone_ids(frame["edge_to"])
+    frame["from_node"] = instance.zone_ids(frame["from_node"])
+    frame["to_node"] = instance.zone_ids(frame["to_node"])
     merged = frame.merge(
         datasets.best_known_flows(name),
-        on=["edge_from", "edge_to"],
+        on=["from_node", "to_node"],
         suffixes=("_free", ""),
     )
     assert len(merged) == network.n_links
@@ -58,9 +58,9 @@ def fixed_cost_network():
     return Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1],
-                "edge_to": [2, 2],
-                "edge_id": [0, 1],
+                "from_node": [1, 1],
+                "to_node": [2, 2],
+                "link_id": [0, 1],
                 "cost": [1.0, 2.5],
             }
         )
@@ -73,9 +73,9 @@ def edge_case_network():
     return Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1, 1],
-                "edge_to": [2, 2, 2],
-                "edge_id": [0, 1, 2],
+                "from_node": [1, 1, 1],
+                "to_node": [2, 2, 2],
+                "link_id": [0, 1, 2],
                 "cost": [1.0, 2.0, 3.0],
                 "capacity": [100.0, 0.0, 200.0],
                 "alpha": [0.15, 0.15, 0.15],
@@ -179,9 +179,9 @@ def test_derivative_is_finite_at_zero_flow_for_small_beta():
     network = Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1],
-                "edge_to": [2],
-                "edge_id": [0],
+                "from_node": [1],
+                "to_node": [2],
+                "link_id": [0],
                 "cost": [1.0],
                 "capacity": [100.0],
                 "alpha": [0.15],
@@ -294,9 +294,9 @@ def test_conical_c_anchors_at_zero_and_full_capacity():
     network = Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1],
-                "edge_to": [2],
-                "edge_id": [0],
+                "from_node": [1],
+                "to_node": [2],
+                "link_id": [0],
                 "cost": [1.0],
                 "capacity": [1500.0],
             }
@@ -355,9 +355,9 @@ def test_conical_from_network_does_not_read_alpha_link_attribute():
     network = Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1],
-                "edge_to": [2],
-                "edge_id": [0],
+                "from_node": [1],
+                "to_node": [2],
+                "link_id": [0],
                 "cost": [1.0],
                 "capacity": [1500.0],
                 "alpha": [0.15],
@@ -373,9 +373,9 @@ def test_conical_capacity_le_zero_is_uncongested():
     network = Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1],
-                "edge_to": [2, 2],
-                "edge_id": [0, 1],
+                "from_node": [1, 1],
+                "to_node": [2, 2],
+                "link_id": [0, 1],
                 "cost": [1.0, 3.0],
                 "capacity": [0.0, 200.0],
             }
@@ -559,9 +559,9 @@ def speed_flow_network():
     return Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1, 1],
-                "edge_to": [2, 2],
-                "edge_id": [0, 1],
+                "from_node": [1, 1],
+                "to_node": [2, 2],
+                "link_id": [0, 1],
                 "length": [5.0, 5.0],
                 "lanes": [2.0, 1.0],
                 "link_type": [1, 2],
@@ -664,9 +664,9 @@ def test_speed_flow_from_table_missing_curve_id_raises(speed_flow_curves):
     network = Network.from_dataframe(
         pd.DataFrame(
             {
-                "edge_from": [1],
-                "edge_to": [2],
-                "edge_id": [0],
+                "from_node": [1],
+                "to_node": [2],
+                "link_id": [0],
                 "length": [5.0],
                 "lanes": [2.0],
                 "link_type": [999],

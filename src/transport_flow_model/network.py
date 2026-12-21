@@ -21,7 +21,14 @@ import pyarrow.compute as pc
 
 #: Canonical link table columns; any further columns are carried as
 #: link attributes.
-LINK_COLUMNS = ("edge_from", "edge_to", "edge_id")
+LINK_COLUMNS = ("from_node", "to_node", "link_id")
+
+#: Link columns as they were named before 0.x, and their names now.
+RENAMED_COLUMNS = {
+    "edge_from": "from_node",
+    "edge_to": "to_node",
+    "edge_id": "link_id",
+}
 
 
 class CSR(NamedTuple):
@@ -40,8 +47,8 @@ class CSR(NamedTuple):
 class Network:
     """Immutable network topology with link attributes.
 
-    Construct from any tabular link data with ``edge_from``, ``edge_to`` and
-    ``edge_id`` columns (or pass ``columns`` to rename source columns to
+    Construct from any tabular link data with ``from_node``, ``to_node`` and
+    ``link_id`` columns (or pass ``columns`` to rename source columns to
     those names). Attribute columns such as ``cost`` and ``capacity`` are
     kept alongside and passed through to assignment backends.
     """
@@ -58,10 +65,13 @@ class Network:
             )
         missing = [c for c in LINK_COLUMNS if c not in table.column_names]
         if missing:
-            raise ValueError(f"Missing required link columns: {missing}")
-        n_unique = pc.count_distinct(table["edge_id"]).as_py()
+            raise ValueError(
+                f"Missing required link columns: {missing}"
+                + _renamed_hint(table.column_names, RENAMED_COLUMNS)
+            )
+        n_unique = pc.count_distinct(table["link_id"]).as_py()
         if n_unique != table.num_rows:
-            raise ValueError("edge_id values must be unique")
+            raise ValueError("link_id values must be unique")
         self._table = table.combine_chunks()
 
     @classmethod
@@ -77,7 +87,7 @@ class Network:
     def from_tntp(cls, net: str | Path | Any) -> Network:
         """Build from a TNTP network file path or a parsed ``TNTPInstance``."""
         instance = _tntp_instance(net)
-        return cls(instance.network.to_dataframe(copy=False))
+        return instance.network
 
     def to_table(self) -> pa.Table:
         """The canonical link table (topology and attribute columns)."""
@@ -98,21 +108,21 @@ class Network:
     @property
     def link_ids(self) -> pa.ChunkedArray:
         """Original link identifiers, in link table order."""
-        return self._table["edge_id"]
+        return self._table["link_id"]
 
     @cached_property
     def node_ids(self) -> pa.Array:
         """Unique node identifiers, in order of first appearance."""
         stacked = pa.chunked_array(
-            self._table["edge_from"].chunks + self._table["edge_to"].chunks
+            self._table["from_node"].chunks + self._table["to_node"].chunks
         )
         return pc.unique(stacked)
 
     @cached_property
     def _node_indices(self) -> tuple[np.ndarray, np.ndarray]:
         """(tail, head) node indices per link, as int64 arrays."""
-        tails = pc.index_in(self._table["edge_from"], self.node_ids)
-        heads = pc.index_in(self._table["edge_to"], self.node_ids)
+        tails = pc.index_in(self._table["from_node"], self.node_ids)
+        heads = pc.index_in(self._table["to_node"], self.node_ids)
         return (
             _readonly(tails.to_numpy().astype("int64")),
             _readonly(heads.to_numpy().astype("int64")),
@@ -161,6 +171,17 @@ class Network:
 
     def __repr__(self) -> str:
         return f"Network(n_nodes={self.n_nodes}, n_links={self.n_links})"
+
+
+def _renamed_hint(columns: list[str], renamed: Mapping[str, str]) -> str:
+    """A hint naming the new names of any old column names in ``columns``."""
+    old = {name: renamed[name] for name in columns if name in renamed}
+    if not old:
+        return ""
+    return (
+        f"; columns were renamed: pass columns={old!r} to rename them "
+        "(see the changelog)"
+    )
 
 
 def _as_table(links: pa.Table | pd.DataFrame) -> pa.Table:

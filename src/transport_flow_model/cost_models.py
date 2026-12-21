@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 import pyarrow as pa
@@ -36,6 +36,11 @@ import pyarrow.compute as pc
 
 from transport_flow_model.costs import CostFunction, _as_float_array
 from transport_flow_model.network import Network
+
+#: A link cost no route takes while another exists: what nearly full links
+#: cost in ``"congestion"`` (``saturation_share``) and what removed links cost
+#: while reassigning a disruption.
+PROHIBITIVE_COST = 1.0e18
 
 
 @runtime_checkable
@@ -323,6 +328,16 @@ class Li2026GB:
     D, 155, 105292.
     """
 
+    #: Settings of the ``"congestion"`` method that go with these costs in
+    #: the published model: at most 5 rounds, links counted as full below 1%
+    #: or one vehicle of remaining capacity, and two-way links.
+    METHOD_DEFAULTS: ClassVar[Mapping[str, Any]] = {
+        "max_rounds": 5,
+        "saturation_share": 0.01,
+        "saturation_flow": 1.0,
+        "directed": False,
+    }
+
     length_mile: np.ndarray
     initial_speed: np.ndarray
     min_speed: np.ndarray
@@ -414,3 +429,58 @@ class Li2026GB:
             ) / 100.0
             operating_cost = (fuel_cost_per_km + non_fuel_cost_per_km) * distance_km
         return time_cost + operating_cost + self.toll
+
+
+#: Names :func:`build_cost_model` accepts besides the cost functions in
+#: :data:`~transport_flow_model.costs.COST_FUNCTIONS`.
+COST_MODELS = ("generalised", "li2026_gb")
+
+
+def build_cost_model(
+    spec: Mapping[str, Any], network: Network
+) -> LinkCostModel | CostFunction:
+    """Build a link cost model, or a cost function, from a ``{"name": ...,
+    **params}`` spec, as a config file gives one.
+
+    - ``"bpr"``, ``"conical"``, ``"speed_flow"``: the cost function, via
+      :func:`~transport_flow_model.costs.build_cost_function` (for
+      ``"speed_flow"``, ``curves`` may be a path to a CSV curve table).
+    - ``"li2026_gb"``: :class:`Li2026GB`, with an optional ``vehicle_type``.
+    - ``"generalised"``: :class:`GeneralisedCost` around the travel-time
+      function given as a nested spec in ``time_function``, with the other
+      params passed to :meth:`GeneralisedCost.from_network`.
+
+    An unknown name raises :class:`ValueError`; unknown params raise
+    :class:`TypeError` from the builder they reach.
+    """
+    from transport_flow_model.costs import COST_FUNCTIONS, build_cost_function
+
+    params = dict(spec)
+    try:
+        name = params.pop("name")
+    except KeyError:
+        raise ValueError("a cost model spec needs a 'name'") from None
+    if name in COST_FUNCTIONS:
+        curves = params.get("curves")
+        if isinstance(curves, (str, bytes)) or hasattr(curves, "__fspath__"):
+            import pandas as pd
+
+            params["curves"] = pd.read_csv(curves)
+        return build_cost_function(name, network, **params)
+    if name == "li2026_gb":
+        return Li2026GB.from_network(network, **params)
+    if name == "generalised":
+        try:
+            time_spec = params.pop("time_function")
+        except KeyError:
+            raise ValueError(
+                "a 'generalised' cost model needs a 'time_function' spec"
+            ) from None
+        time_function = build_cost_model(time_spec, network)
+        if not isinstance(time_function, CostFunction):
+            raise ValueError("a 'generalised' time_function must be a cost function")
+        return GeneralisedCost.from_network(network, time_function, **params)
+    raise ValueError(
+        f"Unknown cost model {name!r}; available: "
+        f"{', '.join(sorted([*COST_FUNCTIONS, *COST_MODELS]))}"
+    )

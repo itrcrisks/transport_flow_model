@@ -34,7 +34,7 @@ Contributors should use [`pixi`](https://pixi.prefix.dev) instead — see
 ```python
 from transport_flow_model import Network, Demand, assign, disrupt
 
-network = Network.from_dataframe(links)  # edge_from, edge_to, edge_id, cost, ...
+network = Network.from_dataframe(links)  # from_node, to_node, link_id, cost, ...
 demand = Demand.from_dataframe(od)  # origin_id, destination_id, value
 
 result = assign(network, demand, method="sequential", include_paths=True)

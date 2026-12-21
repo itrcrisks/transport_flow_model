@@ -1,10 +1,14 @@
 """Paths as link positions (path_ids="index") instead of link ids."""
 
+import warnings
+
 import pandas as pd
 import pyarrow as pa
 import pytest
 
 from transport_flow_model import (
+    BPR,
+    ConvergenceWarning,
     Demand,
     Network,
     Scenario,
@@ -16,6 +20,7 @@ from transport_flow_model import (
     sum_link_attributes,
     sweep,
 )
+from transport_flow_model.assignment import METHODS
 
 
 @pytest.fixture
@@ -23,9 +28,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B", "A", "C", "A"],
-                "edge_to": ["B", "D", "C", "D", "D"],
-                "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+                "from_node": ["A", "B", "A", "C", "A"],
+                "to_node": ["B", "D", "C", "D", "D"],
+                "link_id": ["AB", "BD", "AC", "CD", "AD"],
                 "cost": [1.0, 1.0, 2.0, 2.0, 5.0],
                 "minutes": [3.0, 4.0, 5.0, 6.0, 20.0],
                 "capacity": [100, 100, 100, 100, 6],
@@ -41,7 +46,7 @@ def demand():
             {
                 "origin_id": ["A", "C"],
                 "destination_id": ["D", "D"],
-                "value": [10.0, 3.0],
+                "flow": [10.0, 3.0],
             }
         )
     )
@@ -55,7 +60,7 @@ SCENARIOS = [
 
 def _records(table):
     frame = table.to_pandas()
-    frame["edge_path"] = frame["edge_path"].map(list)
+    frame["link_path"] = frame["link_path"].map(list)
     return frame.sort_values(list(frame.columns[:3])).to_dict("records")
 
 
@@ -69,8 +74,8 @@ def test_assign_writes_link_positions(network, demand):
         path_ids="index",
     )
     paths = by_index.paths
-    assert "edge_path" not in paths.column_names
-    assert paths.schema.field("edge_index_path").type == pa.list_(pa.int32())
+    assert "link_path" not in paths.column_names
+    assert paths.schema.field("link_index_path").type == pa.list_(pa.int32())
     links = network.to_table()
     assert _records(paths_to_ids(paths, links)) == _records(by_id.paths)
     assert paths_to_index(by_id.paths, links).to_pylist() == paths.to_pylist()
@@ -91,7 +96,7 @@ def test_disrupt_and_sweep_follow_the_baseline_form(network, demand):
     index = disrupt(network, SCENARIOS, base=by_index, capacity_constrained=True)
     assert index.summary().equals(ids.summary())
     for a, b in zip(ids.results, index.results):
-        assert "edge_index_path" in b.rerouted.column_names
+        assert "link_index_path" in b.rerouted.column_names
         assert _records(paths_to_ids(b.rerouted, links)) == _records(a.rerouted)
         assert _records(paths_to_ids(b.repriced, links)) == _records(a.repriced)
 
@@ -113,8 +118,8 @@ def test_attribute_sums_work_on_positions(network, demand):
     by_id = assign(network, demand, include_paths=True, path_attributes=["minutes"])
     assert by_index.paths["minutes"].equals(by_id.paths["minutes"])
     bad = by_index.paths.set_column(
-        by_index.paths.column_names.index("edge_index_path"),
-        "edge_index_path",
+        by_index.paths.column_names.index("link_index_path"),
+        "link_index_path",
         pa.array([[99], [0]], pa.list_(pa.int32())),
     )
     with pytest.raises(ValueError, match="past the last link"):
@@ -126,3 +131,51 @@ def test_attribute_sums_work_on_positions(network, demand):
 def test_rejects_unknown_path_ids(network, demand):
     with pytest.raises(ValueError, match="path_ids"):
         assign(network, demand, path_ids="name")
+
+
+@pytest.mark.parametrize("method", ["sequential", "congestion", "msa"])
+def test_every_method_names_links_as_asked(network, demand, method):
+    options = (
+        {"cost_model": BPR.from_network(network)} if method != "sequential" else {}
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        by_id = assign(network, demand, method, include_paths=True, **options)
+        by_index = assign(
+            network, demand, method, include_paths=True, path_ids="index", **options
+        )
+    assert "link_path" in by_id.paths.column_names
+    assert "link_index_path" in by_index.paths.column_names
+    assert _records(paths_to_ids(by_index.paths, network.to_table())) == _records(
+        by_id.paths
+    )
+
+
+def test_a_backend_writing_ids_is_converted(network, demand):
+    def by_ids(network, demand, *, include_paths=False):
+        paths = pa.table(
+            {
+                "origin_id": ["A"],
+                "destination_id": ["D"],
+                "flow": [10.0],
+                "link_path": [["AB", "BD"]],
+                "cost": [2.0],
+            }
+        )
+        return {
+            "link_flows": network.to_table(),
+            "skims": paths.select(["origin_id", "destination_id", "cost"]),
+            "unassigned": paths.slice(0, 0).select(["origin_id", "destination_id"]),
+            "paths": paths,
+            "capacity": "none",
+            "directed": True,
+        }
+
+    METHODS["ids-only"] = by_ids
+    try:
+        result = assign(
+            network, demand, "ids-only", include_paths=True, path_ids="index"
+        )
+    finally:
+        del METHODS["ids-only"]
+    assert result.paths["link_index_path"].to_pylist() == [[0, 1]]

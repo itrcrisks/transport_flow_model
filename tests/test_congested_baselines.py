@@ -1,7 +1,5 @@
 """Congested results carry their link costs; disruption reroutes at them."""
 
-import dataclasses
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -18,7 +16,7 @@ from transport_flow_model import (
     disrupt,
     sweep,
 )
-from transport_flow_model.disruption import _hard_capacity
+from transport_flow_model.disruption.engine import _hard_capacity
 
 
 @pytest.fixture
@@ -28,9 +26,9 @@ def network():
     return Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A", "A", "E", "E"],
-                "edge_to": ["B", "B", "B", "B", "A"],
-                "edge_id": ["AB1", "AB2", "AB3", "EB", "EA"],
+                "from_node": ["A", "A", "A", "E", "E"],
+                "to_node": ["B", "B", "B", "B", "A"],
+                "link_id": ["AB1", "AB2", "AB3", "EB", "EA"],
                 "cost": [1.0, 2.5, 4.0, 1.0, 0.1],
                 "capacity": [10.0, 1e9, 1e9, 1e9, 1e9],
                 "alpha": [1.0, 0.0, 0.0, 0.0, 0.0],
@@ -47,7 +45,7 @@ def demand():
             {
                 "origin_id": ["A", "E"],
                 "destination_id": ["B", "B"],
-                "value": [20.0, 1.0],
+                "flow": [20.0, 1.0],
             }
         )
     )
@@ -70,7 +68,7 @@ def _congested(network, demand, cost_model):
 def test_congested_results_carry_link_costs(network, demand):
     model = GeneralisedCost.from_network(network, BPR.from_network(network))
     result = _congested(network, demand, model)
-    flows = result.link_flows.to_pandas().set_index("edge_id")
+    flows = result.link_flows.to_pandas().set_index("link_id")
     # All 20 trips A -> B took AB1 (cost 1 when empty): 1 * (1 + 20 / 10).
     assert flows.loc["AB1", "congested_cost"] == pytest.approx(3.0)
     assert flows.loc["AB2", "congested_cost"] == pytest.approx(2.5)
@@ -79,7 +77,7 @@ def test_congested_results_carry_link_costs(network, demand):
     assert paths.loc["A", "cost"] == pytest.approx(3.0)
 
     msa = assign(
-        network, demand, "msa", cost_function=model, max_iterations=20, target_gap=1.0
+        network, demand, "msa", cost_model=model, max_iterations=20, target_gap=1.0
     )
     assert "congested_cost" in msa.link_flows.column_names
 
@@ -99,8 +97,8 @@ def test_rerouting_uses_congested_costs(network, demand):
     ).results
     # At empty-network costs E -> B detours via the cheap AB1 (0.1 + 1);
     # at congested costs AB1 costs 3, so it takes AB2 (0.1 + 2.5).
-    assert static.rerouted["edge_path"].to_pylist() == [["EA", "AB1"]]
-    assert busy.rerouted["edge_path"].to_pylist() == [["EA", "AB2"]]
+    assert static.rerouted["link_path"].to_pylist() == [["EA", "AB1"]]
+    assert busy.rerouted["link_path"].to_pylist() == [["EA", "AB2"]]
     assert busy.losses["initial_cost"].to_pylist() == pytest.approx([1.0])
     assert busy.losses["disrupted_cost"].to_pylist() == pytest.approx([2.6])
 
@@ -128,22 +126,33 @@ def test_flat_costs_match_the_sequential_baseline(network, demand):
         assert x.rerouted.to_pylist() == y.rerouted.to_pylist()
 
 
-def test_capacity_is_soft_for_msa_baselines(network, demand):
+def test_rerouting_reads_capacity_as_the_baseline_did(network, demand):
     plain = assign(network, demand, include_paths=True)
-    as_msa = dataclasses.replace(
-        plain, provenance=dataclasses.replace(plain.provenance, method="msa")
+    capped = assign(network, demand, include_paths=True, capacity_constrained=True)
+    assert plain.capacity == "none"
+    assert capped.capacity == "hard"
+    assert _hard_capacity(plain, None) is False
+    assert _hard_capacity(capped, None) is True
+    assert _hard_capacity(plain, True) is True
+    assert _congested(network, demand, None).capacity == "none"
+    msa = assign(
+        network, demand, "msa", include_paths=True, max_iterations=5, target_gap=1.0
     )
-    # plain was assigned without capacity_constrained: capped, as before.
-    assert _hard_capacity(plain, None) is True
-    assert _hard_capacity(as_msa, None) is False
-    unconstrained = assign(
-        network, demand, include_paths=True, capacity_constrained=False
-    )
-    assert _hard_capacity(unconstrained, None) is False
-    assert _hard_capacity(_congested(network, demand, None), None) is False
-    assert _hard_capacity(as_msa, True) is True
+    assert msa.capacity == "soft"
+    assert _hard_capacity(msa, None) is False
+    # Reloaded tables without a capacity reading are capped, as before.
     loaded = AssignmentResult.from_tables(plain.link_flows, paths=plain.paths)
+    assert loaded.capacity is None
     assert _hard_capacity(loaded, None) is True
+    assert (
+        _hard_capacity(
+            AssignmentResult.from_tables(
+                plain.link_flows, paths=plain.paths, capacity="soft"
+            ),
+            None,
+        )
+        is False
+    )
 
 
 def test_siouxfalls_congestion_baseline_runs_through_sweep():
@@ -159,7 +168,7 @@ def test_siouxfalls_congestion_baseline_runs_through_sweep():
         capacity_constrained=False,
         max_iterations=3,
     )
-    edges = network.to_table()["edge_id"].to_pylist()[:10]
+    edges = network.to_table()["link_id"].to_pylist()[:10]
     scenarios = [Scenario.remove_links(f"s{edge}", [edge]) for edge in edges]
     swept = sweep(network, scenarios, base).summary
     summary = disrupt(network, scenarios, base=base).summary()

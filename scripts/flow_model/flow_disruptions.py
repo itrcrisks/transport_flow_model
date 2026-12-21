@@ -29,7 +29,7 @@ def main(config: RunConfig):
 
     # Reload the baseline assignment (paths and link flows) from CSV
     paths = pd.read_csv(flow_folder / "od_flows.csv")
-    paths["edge_path"] = paths["edge_path"].map(
+    paths["link_path"] = paths["link_path"].map(
         lambda s: json.loads(s.replace("'", '"'))
     )
     network = Network(pd.read_csv(flow_folder / "network_edge_total_flows.csv"))
@@ -51,7 +51,7 @@ def main(config: RunConfig):
         ignore_index=True,
     )
     sum_columns = ["flow"] + RerouteLossColumns
-    losses = losses.groupby("edge_id").agg({c: "sum" for c in sum_columns})
+    losses = losses.groupby("link_id").agg({c: "sum" for c in sum_columns})
     losses = losses.reset_index()
     losses["total_flow_loss"] = losses["rerouting_cost"] + losses["flow"]
     losses.to_csv(results_path / "flow_disruption_losses.csv", index=False)
@@ -61,7 +61,7 @@ def scenario_loss_frames(result) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Per-OD loss rows for one scenario: rerouted flows cost their new
     path; isolated flows are counted as lost."""
     rerouted = result.rerouted.to_pandas()
-    isolated = result.isolated.to_pandas().rename(columns={"value": "flow"})
+    isolated = result.isolated.to_pandas()
     if len(rerouted) > 0:
         rerouted["rerouting_cost"] = rerouted["cost"] * rerouted["flow"]
     else:
@@ -69,8 +69,8 @@ def scenario_loss_frames(result) -> tuple[pd.DataFrame, pd.DataFrame]:
             rerouted[column] = pd.Series(dtype=float)
     for column in RerouteLossColumns:
         isolated[column] = 0.0
-    rerouted["edge_id"] = result.scenario.id
-    isolated["edge_id"] = result.scenario.id
+    rerouted["link_id"] = result.scenario.id
+    isolated["link_id"] = result.scenario.id
     return rerouted, isolated
 
 

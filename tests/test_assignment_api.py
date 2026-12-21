@@ -3,19 +3,17 @@ import pandas as pd
 import pyarrow as pa
 import pytest
 
-from transport_flow_model import Demand, Network, assign
+from transport_flow_model import Demand, LoadingReport, Network, assign
 from transport_flow_model.assignment import link_flows_table
-from transport_flow_model.model import OD
-from transport_flow_model.model import Network as LegacyNetwork
 
 
 @pytest.fixture
 def links():
     return pd.DataFrame(
         {
-            "edge_from": ["A", "C", "B", "B"],
-            "edge_to": ["C", "B", "D", "D"],
-            "edge_id": ["XX", "YY", "ZZ", "AA"],
+            "from_node": ["A", "C", "B", "B"],
+            "to_node": ["C", "B", "D", "D"],
+            "link_id": ["XX", "YY", "ZZ", "AA"],
             "capacity": [100, 100, 50, 100],
             "cost": [20, 10, 5, 50],
         }
@@ -28,52 +26,15 @@ def od():
         {
             "origin_id": ["A", "A", "B"],
             "destination_id": ["B", "C", "D"],
-            "value": [30.0, 90.0, 100.0],
+            "flow": [30.0, 90.0, 100.0],
         }
-    )
-
-
-def test_sequential_matches_legacy_allocate(links, od):
-    result = assign(
-        Network(links),
-        Demand(od),
-        "sequential",
-        include_paths=True,
-        capacity_constrained=True,
-        directed=True,
-    )
-    legacy = LegacyNetwork(links).allocate(
-        OD(od.rename(columns={"value": "flow"})),
-        capacity_constrained=True,
-        directed=True,
-    )
-
-    pd.testing.assert_frame_equal(
-        result.paths.to_pandas().assign(edge_path=lambda d: d.edge_path.map(list)),
-        legacy.od_flows.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
-    pd.testing.assert_frame_equal(
-        result.unassigned.to_pandas()
-        .drop(columns="reason")
-        .rename(columns={"value": "flow"}),
-        legacy.unassigned_od.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
-    )
-    pd.testing.assert_frame_equal(
-        result.link_flows.to_pandas(),
-        legacy.network_flows.to_dataframe(),
-        # The legacy classes cast whole numbers to int64; results are float64.
-        check_dtype=False,
     )
 
 
 def test_link_flows_cover_all_links(links, od):
     result = assign(Network(links), Demand(od), capacity_constrained=True)
     link_flows = result.link_flows.to_pandas()
-    assert list(link_flows.edge_id) == ["XX", "YY", "ZZ", "AA"]
+    assert list(link_flows.link_id) == ["XX", "YY", "ZZ", "AA"]
     assert list(link_flows.flow) == [100, 25, 50, 50]
 
 
@@ -89,9 +50,9 @@ def test_congestion_assignment_penalizes_saturated_route():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "A"],
-                "edge_to": ["B", "B"],
-                "edge_id": ["fast", "slow"],
+                "from_node": ["A", "A"],
+                "to_node": ["B", "B"],
+                "link_id": ["fast", "slow"],
                 "length_mile": [1.0, 1.0],
                 "initial_flow_speeds": [60.0, 40.0],
                 "min_flow_speeds": [10.0, 10.0],
@@ -103,7 +64,7 @@ def test_congestion_assignment_penalizes_saturated_route():
         )
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [24_000.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [24_000.0]})
     )
 
     result = assign(
@@ -117,7 +78,7 @@ def test_congestion_assignment_penalizes_saturated_route():
 
     flows = dict(
         zip(
-            result.link_flows["edge_id"].to_pylist(),
+            result.link_flows["link_id"].to_pylist(),
             result.link_flows["flow"].to_pylist(),
         )
     )
@@ -132,9 +93,9 @@ def test_congestion_adjustment_ratio_uses_total_edge_demand():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A", "B", "C"],
-                "edge_to": ["B", "C", "D"],
-                "edge_id": ["AB", "BC", "CD"],
+                "from_node": ["A", "B", "C"],
+                "to_node": ["B", "C", "D"],
+                "link_id": ["AB", "BC", "CD"],
                 "length_mile": [1.0, 1.0, 1.0],
                 "initial_flow_speeds": [60.0, 60.0, 60.0],
                 "min_flow_speeds": [10.0, 10.0, 10.0],
@@ -150,7 +111,7 @@ def test_congestion_adjustment_ratio_uses_total_edge_demand():
             {
                 "origin_id": ["A", "B"],
                 "destination_id": ["D", "D"],
-                "value": [80.0, 40.0],
+                "flow": [80.0, 40.0],
             }
         )
     )
@@ -166,14 +127,14 @@ def test_congestion_adjustment_ratio_uses_total_edge_demand():
     paths = result.paths.to_pandas().set_index("origin_id")
     link_flows = dict(
         zip(
-            result.link_flows["edge_id"].to_pylist(),
+            result.link_flows["link_id"].to_pylist(),
             result.link_flows["flow"].to_pylist(),
         )
     )
     unassigned = dict(
         zip(
             result.unassigned["origin_id"].to_pylist(),
-            result.unassigned["value"].to_pylist(),
+            result.unassigned["flow"].to_pylist(),
         )
     )
 
@@ -187,9 +148,9 @@ def test_congestion_assignment_uses_vehicle_specific_costs():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A"],
-                "edge_to": ["B"],
-                "edge_id": ["AB"],
+                "from_node": ["A"],
+                "to_node": ["B"],
+                "link_id": ["AB"],
                 "length_mile": [1.0],
                 "initial_flow_speeds": [60.0],
                 "min_flow_speeds": [10.0],
@@ -200,7 +161,7 @@ def test_congestion_assignment_uses_vehicle_specific_costs():
         )
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [1.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [1.0]})
     )
 
     car = assign(
@@ -239,9 +200,9 @@ def test_congestion_assignment_respects_link_capacity():
     network = Network(
         pd.DataFrame(
             {
-                "edge_from": ["A"],
-                "edge_to": ["B"],
-                "edge_id": ["AB"],
+                "from_node": ["A"],
+                "to_node": ["B"],
+                "link_id": ["AB"],
                 "length_mile": [1.0],
                 "initial_flow_speeds": [60.0],
                 "min_flow_speeds": [10.0],
@@ -253,13 +214,13 @@ def test_congestion_assignment_respects_link_capacity():
         )
     )
     demand = Demand(
-        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "value": [5.0]})
+        pd.DataFrame({"origin_id": ["A"], "destination_id": ["B"], "flow": [5.0]})
     )
 
     result = assign(network, demand, "congestion", max_iterations=5)
 
     assert result.link_flows["flow"].to_pylist() == [3]
-    assert result.unassigned["value"].to_pylist() == [2]
+    assert result.unassigned["flow"].to_pylist() == [2]
 
 
 def test_paths_omitted_by_default(links, od):
@@ -277,7 +238,7 @@ def test_provenance_recorded(links, od):
     assert provenance.wall_time_s > 0
     assert provenance.package_version
     assert provenance.core_version
-    assert result.gap_history == ()
+    assert result.report == LoadingReport()
 
 
 def test_unknown_method_raises(links, od):
@@ -292,10 +253,10 @@ def test_planned_methods_not_implemented(links, od, method):
 
 
 def _network_flows(flows: list[float]) -> pa.Table:
-    """A core-style network_flows table: float64 flows keyed by edge_id."""
+    """A core-style network_flows table: float64 flows keyed by link_id."""
     return pa.table(
         {
-            "edge_id": pa.array(["XX", "YY", "ZZ", "AA"]),
+            "link_id": pa.array(["XX", "YY", "ZZ", "AA"]),
             "flow": pa.array(flows, type=pa.float64()),
         }
     )
@@ -323,7 +284,7 @@ def test_uncapacitated_assignment(links, od):
     assert result.unassigned.num_rows == 0
     flows = dict(
         zip(
-            result.link_flows["edge_id"].to_pylist(),
+            result.link_flows["link_id"].to_pylist(),
             result.link_flows["flow"].to_pylist(),
         )
     )

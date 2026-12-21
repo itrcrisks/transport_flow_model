@@ -58,9 +58,9 @@ API's, so no preprocessing step is needed:
       "network": {
         "path": "links.csv",
         "columns": {
-          "from_node": "edge_from",
-          "to_node": "edge_to",
-          "link_id": "edge_id",
+          "from_node": "from_node",
+          "to_node": "to_node",
+          "link_id": "link_id",
           "free_flow_time": "cost",
           "lanes_capacity": "capacity"
         }
@@ -100,7 +100,7 @@ option its method cannot take.
 Assign with a different cost curve
 ----------------------------------
 
-Name it in ``cost_function`` with its parameters. It is built against the
+Name it in ``cost_model`` with its parameters. It is built against the
 network, which is why ``options()`` needs one here:
 
 .. code-block:: json
@@ -108,7 +108,7 @@ network, which is why ``options()`` needs one here:
     {
       "assignment": {
         "method": "msa",
-        "cost_function": {"name": "conical", "alpha": 4.0},
+        "cost_model": {"name": "conical", "alpha": 4.0},
         "method_options": {"max_iterations": 500, "target_gap": 0.0001}
       }
     }
@@ -118,16 +118,16 @@ network, which is why ``options()`` needs one here:
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A"],
-...             "edge_to": ["B"],
-...             "edge_id": ["AB"],
+...             "from_node": ["A"],
+...             "to_node": ["B"],
+...             "link_id": ["AB"],
 ...             "cost": [1.0],
 ...             "capacity": [100.0],
 ...         }
 ...     )
 ... )
 >>> conical_config = AssignmentConfig.model_validate(
-...     {"method": "msa", "cost_function": {"name": "conical", "alpha": 4.0}}
+...     {"method": "msa", "cost_model": {"name": "conical", "alpha": 4.0}}
 ... )
->>> type(conical_config.options(network)["cost_function"]).__name__
+>>> type(conical_config.options(network)["cost_model"]).__name__
 'Conical'

@@ -21,9 +21,9 @@ appears in ``isolated`` and no rerouted flow is returned.
 >>> network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B"],
-...             "edge_to": ["B", "C"],
-...             "edge_id": ["AB", "BC"],
+...             "from_node": ["A", "B"],
+...             "to_node": ["B", "C"],
+...             "link_id": ["AB", "BC"],
 ...             "cost": [1, 1],
 ...             "capacity": [100, 100],
 ...         }
@@ -34,7 +34,7 @@ appears in ``isolated`` and no rerouted flow is returned.
 ...         {
 ...             "origin_id": ["A"],
 ...             "destination_id": ["C"],
-...             "value": [10],
+...             "flow": [10],
 ...         }
 ...     )
 ... )
@@ -44,7 +44,7 @@ appears in ``isolated`` and no rerouted flow is returned.
 >>> isolated.rerouted.num_rows
 0
 >>> isolated.isolated.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 10.0, 'reason': 'no_path'}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'reason': 'no_path'}]
 
 Rerouting to an alternative path
 --------------------------------
@@ -55,9 +55,9 @@ original path cost with the disrupted one gives the rerouting loss.
 >>> reroute_network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "A"],
-...             "edge_to": ["B", "C", "C"],
-...             "edge_id": ["AB", "BC", "AC"],
+...             "from_node": ["A", "B", "A"],
+...             "to_node": ["B", "C", "C"],
+...             "link_id": ["AB", "BC", "AC"],
 ...             "cost": [1, 1, 5],
 ...             "capacity": [100, 100, 100],
 ...         }
@@ -69,13 +69,13 @@ original path cost with the disrupted one gives the rerouting loss.
 ... )
 >>> result = results.results[0]
 >>> [
-...     {**row, "edge_path": list(row["edge_path"])}
+...     {**row, "link_path": list(row["link_path"])}
 ...     for row in result.rerouted.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AC'], 'cost': 5.0}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'link_path': ['AC'], 'cost': 5.0}]
 >>> result.losses.to_pandas().to_dict("records")
 [{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}]
->>> result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+>>> result.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AB': 0.0, 'BC': 0.0, 'AC': 10.0}
 
 Unaffected flows stay on the network
@@ -87,9 +87,9 @@ the returned link totals.
 >>> partial_network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "A", "C"],
-...             "edge_to": ["B", "C", "C", "D"],
-...             "edge_id": ["AB", "BC", "AC", "CD"],
+...             "from_node": ["A", "B", "A", "C"],
+...             "to_node": ["B", "C", "C", "D"],
+...             "link_id": ["AB", "BC", "AC", "CD"],
 ...             "cost": [1, 1, 5, 1],
 ...             "capacity": [100, 100, 100, 100],
 ...         }
@@ -100,7 +100,7 @@ the returned link totals.
 ...         {
 ...             "origin_id": ["A", "C"],
 ...             "destination_id": ["C", "D"],
-...             "value": [10, 4],
+...             "flow": [10, 4],
 ...         }
 ...     )
 ... )
@@ -108,7 +108,7 @@ the returned link totals.
 >>> partial = disrupt(
 ...     partial_network, [Scenario.remove_links("AB_fails", ["AB"])], base=base
 ... ).results[0]
->>> partial.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+>>> partial.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AB': 0.0, 'BC': 0.0, 'AC': 10.0, 'CD': 4.0}
 
 A scenario whose links carried no baseline flow at all cannot change
@@ -129,9 +129,9 @@ room for only part of the affected flow, the residual demand is isolated.
 >>> capacity_network = Network.from_dataframe(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "B", "A", "D"],
-...             "edge_to": ["B", "C", "D", "C"],
-...             "edge_id": ["AB", "BC", "AD", "DC"],
+...             "from_node": ["A", "B", "A", "D"],
+...             "to_node": ["B", "C", "D", "C"],
+...             "link_id": ["AB", "BC", "AD", "DC"],
 ...             "cost": [1, 1, 3, 3],
 ...             "capacity": [15, 15, 10, 10],
 ...         }
@@ -142,22 +142,28 @@ room for only part of the affected flow, the residual demand is isolated.
 ...         {
 ...             "origin_id": ["A"],
 ...             "destination_id": ["C"],
-...             "value": [15],
+...             "flow": [15],
 ...         }
 ...     )
 ... )
->>> base = assign(capacity_network, capacity_demand, "sequential", include_paths=True)
+>>> base = assign(
+...     capacity_network,
+...     capacity_demand,
+...     "sequential",
+...     include_paths=True,
+...     capacity_constrained=True,
+... )
 >>> capacity_result = disrupt(
 ...     capacity_network, [Scenario.remove_links("AB_fails", ["AB"])], base=base
 ... ).results[0]
 >>> [
-...     {**row, "edge_path": list(row["edge_path"])}
+...     {**row, "link_path": list(row["link_path"])}
 ...     for row in capacity_result.rerouted.to_pandas().to_dict("records")
 ... ]
-[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'edge_path': ['AD', 'DC'], 'cost': 6.0}]
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 10.0, 'link_path': ['AD', 'DC'], 'cost': 6.0}]
 >>> capacity_result.isolated.to_pandas().to_dict("records")
-[{'origin_id': 'A', 'destination_id': 'C', 'value': 5.0, 'reason': 'capacity'}]
->>> capacity_result.link_flows.to_pandas().set_index("edge_id")["flow"].to_dict()
+[{'origin_id': 'A', 'destination_id': 'C', 'flow': 5.0, 'reason': 'capacity'}]
+>>> capacity_result.link_flows.to_pandas().set_index("link_id")["flow"].to_dict()
 {'AB': 0.0, 'BC': 0.0, 'AD': 10.0, 'DC': 10.0}
 
 Model links that cost more, not only links that fail
@@ -174,27 +180,31 @@ scenario also makes ``CD`` cost 10, so the cheapest detour is the direct link
 >>> import transport_flow_model as tfm
 >>> links = pd.DataFrame(
 ...     {
-...         "edge_from": ["A", "B", "A", "C", "A"],
-...         "edge_to": ["B", "D", "C", "D", "D"],
-...         "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+...         "from_node": ["A", "B", "A", "C", "A"],
+...         "to_node": ["B", "D", "C", "D", "D"],
+...         "link_id": ["AB", "BD", "AC", "CD", "AD"],
 ...         "cost": [1, 1, 2, 2, 5],
 ...         "capacity": [100, 100, 100, 100, 100],
 ...     }
 ... )
 >>> cost_demand = tfm.Demand(
 ...     pd.DataFrame(
-...         {"origin_id": ["A", "C"], "destination_id": ["D", "D"], "value": [10, 3]}
+...         {"origin_id": ["A", "C"], "destination_id": ["D", "D"], "flow": [10, 3]}
 ...     )
 ... )
->>> scenario = tfm.Scenario.from_changes("diversion", remove=["BD"], cost={"CD": 10})
->>> results = tfm.disrupt(
-...     tfm.Network(links), [scenario], cost_demand, capacity_constrained=True
+>>> cost_base = tfm.assign(
+...     tfm.Network(links),
+...     cost_demand,
+...     include_paths=True,
+...     capacity_constrained=True,
 ... )
+>>> scenario = tfm.Scenario.from_changes("diversion", remove=["BD"], cost={"CD": 10})
+>>> results = tfm.disrupt(tfm.Network(links), [scenario], cost_base)
 >>> (result,) = results.results
 >>> result.rerouted.to_pylist()
-[{'origin_id': 'A', 'destination_id': 'D', 'flow': 10.0, 'edge_path': ['AD'], 'cost': 5.0}]
+[{'origin_id': 'A', 'destination_id': 'D', 'flow': 10.0, 'link_path': ['AD'], 'cost': 5.0}]
 >>> result.repriced.to_pylist()
-[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'edge_path': ['CD'], 'cost': 10.0}]
+[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'link_path': ['CD'], 'cost': 10.0}]
 >>> result.losses.select(["origin_id", "initial_cost", "disrupted_cost", "rerouting_loss"]).to_pylist()
 [{'origin_id': 'A', 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}, {'origin_id': 'C', 'initial_cost': 2.0, 'disrupted_cost': 10.0, 'rerouting_loss': 24.0}]
 >>> results.summary().to_pylist()
@@ -215,17 +225,16 @@ The two kinds of flow are treated differently:
 Reroute flows on links whose cost changed
 -----------------------------------------
 
-Pass ``reroute_changed=True`` to reroute the repriced flows as well; the
+Pass ``on_cost_change="reroute"`` to reroute the repriced flows as well; the
 changed links stay available. Making ``BD`` cost 10 then moves ``A -> D``
 onto ``AC, CD``:
 
 >>> dearer = tfm.Scenario.from_changes("dearer", cost={"BD": 10})
 >>> (moved,) = tfm.disrupt(
-...     tfm.Network(links), [dearer], cost_demand, reroute_changed=True,
-...     capacity_constrained=True,
+...     tfm.Network(links), [dearer], cost_base, on_cost_change="reroute"
 ... ).results
->>> moved.rerouted.select(["origin_id", "edge_path", "cost"]).to_pylist()
-[{'origin_id': 'A', 'edge_path': ['AC', 'CD'], 'cost': 4.0}]
+>>> moved.rerouted.select(["origin_id", "link_path", "cost"]).to_pylist()
+[{'origin_id': 'A', 'link_path': ['AC', 'CD'], 'cost': 4.0}]
 >>> moved.repriced.num_rows
 0
 
@@ -271,9 +280,12 @@ link with a :class:`~transport_flow_model.LinkDelta` on that column, for
 example a bus diversion that takes longer:
 ``LinkDelta("CD", "minutes", value=7.0)``.
 
-``detail=True`` also returns each scenario's rerouted, isolated, repriced
-and per-pair loss tables, and the links whose flow changed
-(``swept.details[scenario_id]``).
+``detail=True`` also returns each scenario's
+:class:`~transport_flow_model.ScenarioResult`, as from ``disrupt``
+(``swept.details[scenario_id]``): its rerouted, isolated, repriced and
+per-pair loss tables and the links whose flow changed. Its whole link table,
+``link_flows``, is built only when read, so a detailed sweep of many
+scenarios stays small.
 
 Congested baselines
 -------------------
@@ -306,9 +318,9 @@ column.
 >>> roads = tfm.Network(
 ...     pd.DataFrame(
 ...         {
-...             "edge_from": ["A", "A", "C", "C"],
-...             "edge_to": ["B", "B", "B", "A"],
-...             "edge_id": ["fast", "slow", "cut", "ca"],
+...             "from_node": ["A", "A", "C", "C"],
+...             "to_node": ["B", "B", "B", "A"],
+...             "link_id": ["fast", "slow", "cut", "ca"],
 ...             "cost": [1.0, 3.0, 0.5, 0.1],
 ...             "capacity": [10.0, 1e9, 1e9, 1e9],
 ...             "alpha": [1.0, 0.0, 0.0, 0.0],
@@ -318,7 +330,7 @@ column.
 ... )
 >>> trips = tfm.Demand(
 ...     pd.DataFrame(
-...         {"origin_id": ["A", "C"], "destination_id": ["B", "B"], "value": [10.0, 6.0]}
+...         {"origin_id": ["A", "C"], "destination_id": ["B", "B"], "flow": [10.0, 6.0]}
 ...     )
 ... )
 >>> with warnings.catch_warnings():

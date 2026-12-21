@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from transport_flow_model.model import OD, Network
+from transport_flow_model.network import Network
 
 #: Link attribute columns in TNTP column order.
 TNTP_NET_COLUMNS = (
@@ -51,9 +51,9 @@ TNTP_NET_COLUMNS = (
 #: normalized to the same columns so both paths converge on one
 #: representation.
 NETWORK_COLUMNS = (
-    "edge_from",
-    "edge_to",
-    "edge_id",
+    "from_node",
+    "to_node",
+    "link_id",
     "capacity",
     "cost",
     "alpha",
@@ -72,7 +72,9 @@ class TNTPInstance:
     """A parsed TNTP problem: network, demand and instance metadata."""
 
     network: Network
-    od: OD | None
+    #: The trip matrix, one row per OD pair (``origin_id``,
+    #: ``destination_id``, ``flow``), or None without a trips file.
+    od: pd.DataFrame | None
     n_zones: int
     n_nodes: int
     first_thru_node: int
@@ -100,9 +102,10 @@ def read_tntp(
 ) -> TNTPInstance:
     """Read a TNTP network (and optionally its trip matrix).
 
-    Returns a :class:`TNTPInstance` whose ``network`` is ready for
-    :meth:`Network.allocate` (``cost`` set to free-flow time) and whose ``od``
-    holds the trip matrix as sparse origin/destination/flow rows.
+    Returns a :class:`TNTPInstance` whose ``network`` is a
+    :class:`~transport_flow_model.Network` (``cost`` set to free-flow time)
+    and whose ``od`` holds the trip matrix as sparse origin/destination/flow
+    rows (a pandas DataFrame).
 
     When ``split_centroids`` is true (the default) and the instance declares
     ``<FIRST THRU NODE>`` greater than 1, centroid nodes are split so that
@@ -137,7 +140,7 @@ def read_tntp(
             od_data.loc[remap, "destination_id"] += centroid_offset
 
     network = Network(_network_frame(links))
-    od = OD(od_data) if od_data is not None else None
+    od = od_data.reset_index(drop=True) if od_data is not None else None
     return TNTPInstance(
         network=network,
         od=od,
@@ -152,16 +155,16 @@ def read_tntp(
 def read_tntp_flows(path: str | Path) -> pd.DataFrame:
     """Read a TNTP best-known link flows file (``<name>_flow.tntp``).
 
-    Returns a DataFrame with columns ``edge_from``, ``edge_to``, ``flow``
+    Returns a DataFrame with columns ``from_node``, ``to_node``, ``flow``
     and ``cost`` (equilibrium link travel cost).
     """
     _, body = _split_metadata(Path(path).read_text())
     data = pd.read_csv(StringIO(body.replace(";", " ")), sep=r"\s+", comment="~")
     data.columns = [str(c).strip().lower() for c in data.columns]
-    data = data.rename(columns={"from": "edge_from", "to": "edge_to", "volume": "flow"})
-    data["edge_from"] = data["edge_from"].astype("int64")
-    data["edge_to"] = data["edge_to"].astype("int64")
-    return data.loc[:, ["edge_from", "edge_to", "flow", "cost"]]
+    data = data.rename(columns={"from": "from_node", "to": "to_node", "volume": "flow"})
+    data["from_node"] = data["from_node"].astype("int64")
+    data["to_node"] = data["to_node"].astype("int64")
+    return data.loc[:, ["from_node", "to_node", "flow", "cost"]]
 
 
 def _split_metadata(text: str) -> tuple[dict[str, str], str]:
@@ -200,9 +203,9 @@ def _read_tntp_net(path: Path) -> tuple[dict[str, str], pd.DataFrame]:
 def _network_frame(links: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "edge_from": links["init_node"],
-            "edge_to": links["term_node"],
-            "edge_id": pd.RangeIndex(len(links)).astype("int64"),
+            "from_node": links["init_node"],
+            "to_node": links["term_node"],
+            "link_id": pd.RangeIndex(len(links)).astype("int64"),
             "capacity": links["capacity"],
             "cost": links["free_flow_time"],
             "alpha": links["b"],

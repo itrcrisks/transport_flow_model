@@ -10,7 +10,7 @@ import geopandas as gpd
 import osmnx as ox
 import pandas as pd
 
-from transport_flow_model.model import OD, Network
+from transport_flow_model import Demand, Network, assign
 from transport_flow_model.radiation import RadiationModel
 
 DEFAULT_PLACE = "West Yorkshire, England, United Kingdom"
@@ -435,9 +435,9 @@ def generate_radiation_od(
     network = Network.from_csv(
         network_csv_path,
         {
-            "from_id": "edge_from",
-            "to_id": "edge_to",
-            "id": "edge_id",
+            "from_id": "from_node",
+            "to_id": "to_node",
+            "id": "link_id",
             "length_m": "cost",
         },
     )
@@ -508,18 +508,18 @@ def build_failure_set(
     network_csv_path: Path,
     od_matrix: pd.DataFrame,
 ) -> pd.DataFrame:
-    network = Network.from_csv(
-        network_csv_path,
-        {
-            "from_id": "edge_from",
-            "to_id": "edge_to",
-            "id": "edge_id",
+    network = Network(
+        pd.read_csv(network_csv_path),
+        columns={
+            "from_id": "from_node",
+            "to_id": "to_node",
+            "id": "link_id",
             "flow_capacity": "capacity",
             "gcost_usd_per_ton": "cost",
         },
     )
     for row in od_matrix.itertuples(index=False):
-        od = OD(
+        demand = Demand(
             pd.DataFrame(
                 {
                     "origin_id": [row.origin_id],
@@ -528,10 +528,10 @@ def build_failure_set(
                 }
             )
         )
-        allocation = network.allocate(od, capacity_constrained=False, directed=True)
-        od_flows = allocation.od_flows.to_dataframe()
-        if not od_flows.empty and od_flows.loc[0, "edge_path"]:
-            return pd.DataFrame({"edge_id": [od_flows.loc[0, "edge_path"][0]]})
+        allocation = assign(network, demand, include_paths=True, directed=True)
+        od_flows = allocation.paths.to_pandas()
+        if not od_flows.empty and od_flows.loc[0, "link_path"]:
+            return pd.DataFrame({"link_id": [od_flows.loc[0, "link_path"][0]]})
 
     raise BenchmarkPreparationError(
         "Could not find a directed network path for any generated OD pair"
