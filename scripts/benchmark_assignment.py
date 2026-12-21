@@ -224,6 +224,7 @@ def run_case(case: dict) -> dict:
     import resource
 
     from transport_flow_model import (
+        BPR,
         Demand,
         Network,
         __version__,
@@ -239,9 +240,23 @@ def run_case(case: dict) -> dict:
     best_known = datasets.BEST_KNOWN.get(case["instance"])
     distance_cost = best_known.distance_cost if best_known is not None else 0.0
 
-    options = (
-        {} if case["method"] == "sequential" else {"max_iterations": case["iterations"]}
-    )
+    if case["method"] == "sequential":
+        options = {}
+    elif case["method"] == "congestion":
+        # Without a cost model "congestion" is the Li et al. (2026) GB road
+        # model, which needs GB link columns; price links with the
+        # instance's BPR curves instead, and load in ten equal slices
+        # (incremental assignment). Capacity is left to the cost curve and
+        # links are one-way, as for "msa", so all demand loads and the gap
+        # is comparable.
+        options = {
+            "cost_model": BPR.from_network(network, distance_cost=distance_cost),
+            "slices": [0.1] * 10,
+            "capacity_constrained": False,
+            "directed": True,
+        }
+    else:
+        options = {"max_iterations": case["iterations"]}
     try:
         result = assign(network, demand, method=case["method"], **options)
     except NotImplementedError as error:
