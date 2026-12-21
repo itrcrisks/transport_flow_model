@@ -33,7 +33,7 @@ from transport_flow_model.disruption.results import (
     SweepResult,
 )
 from transport_flow_model.disruption.scenarios import LinkDelta, Scenario
-from transport_flow_model.disruption.sweep import sweep
+from transport_flow_model.disruption.sweep import sweep, sweep_iter
 
 __all__ = [
     "DisruptionResults",
@@ -43,4 +43,5 @@ __all__ = [
     "SweepResult",
     "disrupt",
     "sweep",
+    "sweep_iter",
 ]

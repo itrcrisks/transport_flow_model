@@ -107,6 +107,7 @@ fn bench_disruption(c: &mut Criterion) {
                 black_box(&failed_edges),
                 true,
                 true,
+                None,
             )
         })
     });

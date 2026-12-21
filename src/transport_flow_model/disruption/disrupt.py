@@ -9,15 +9,18 @@ from transport_flow_model.assignment import (
     AssignmentResult,
 )
 from transport_flow_model.disruption.engine import (
+    _affected_baseline,
     _affects_flow,
     _directed,
     _hard_capacity,
     _links_with_base_flow,
     _pair_level_paths,
+    _paths_by_id,
     _reroute_changed,
     _resolve_changes,
     _run_engine,
     _split_result,
+    _tie_seed,
     _with_path_attributes,
     _with_path_ids,
 )
@@ -41,6 +44,9 @@ def disrupt(
     directed: bool | None = None,
     skip_unaffected: bool = True,
     path_attributes: Sequence[str] = (),
+    path_ids: str | None = None,
+    tie_seed: int | None = None,
+    loss_baseline: str = "pair",
 ) -> DisruptionResults:
     """Evaluate disruption scenarios against a baseline assignment.
 
@@ -49,6 +55,11 @@ def disrupt(
     the disrupted network, at the scenario's link costs; demand that cannot
     be rerouted is isolated. Link ids in a scenario that are not in the
     network are ignored.
+
+    ``disrupt`` returns every scenario's full tables, which is most of its
+    cost: it runs about as fast as ``sweep(..., detail=True)`` and several
+    times slower than :func:`sweep` with summaries only. For more than a
+    handful of scenarios, use :func:`sweep`.
 
     ``on_cost_change`` decides what happens to flows whose baseline path
     uses a link whose cost changed (and no removed link): ``"keep"``
@@ -71,16 +82,29 @@ def disrupt(
       :class:`NotImplementedError`, as the cost model sets the costs.
       Slower: one assignment per scenario.
 
-    ``capacity_constrained`` and ``directed`` default to how the baseline
-    was assigned (``base.capacity`` and ``base.method_options``): capacity
+    ``capacity_constrained``, ``directed`` and ``tie_seed`` (see
+    :func:`~transport_flow_model.assign`) default to how the baseline was
+    assigned (``base.capacity`` and ``base.method_options``; a baseline
+    rebuilt with :meth:`~transport_flow_model.AssignmentResult.from_tables` has them only if
+    passed there) (``base.capacity`` and ``base.method_options``): capacity
     is a hard limit unless the baseline read it otherwise (never for
     ``"msa"``, where it only shapes the cost curve).
+
+    ``loss_baseline`` sets what a pair's loss is measured against:
+    ``"pair"`` (default), its mean cost per trip over all its baseline
+    paths; ``"affected"``, the mean over only the paths whose trips were
+    rerouted or repriced. They differ where the baseline split a pair over
+    paths of different cost, as capacity-constrained loading does: a trip
+    moved off the pair's cheapest path loses more than the pair mean says.
 
     With ``skip_unaffected`` (default), scenarios whose removed or changed
     links carry no baseline flow are skipped and listed in
     ``DisruptionResults.skipped``. ``path_attributes`` names link columns to
     sum along the rerouted and repriced paths, as for
-    :func:`~transport_flow_model.assign`.
+    :func:`~transport_flow_model.assign`. ``path_ids`` sets how the
+    rerouted and repriced paths name links: ``"id"`` (``link_path``) or
+    ``"index"`` (``link_index_path``, link positions); by default, as the
+    baseline's paths do.
     """
     start = time.perf_counter()
     if base.paths is None:
@@ -90,11 +114,14 @@ def disrupt(
     reroute_changed = _reroute_changed(on_cost_change)
     hard_capacity = _hard_capacity(base, capacity_constrained)
     directed = _directed(base, directed)
+    tie_seed = _tie_seed(base, tie_seed)
+    affected_baseline = _affected_baseline(loss_baseline)
     links = _links_with_base_flow(network, base)
     base_paths, shares, by_id = _pair_level_paths(base, links)
+    by_id = _paths_by_id(path_ids, by_id)
     reassigner = None
     if reroute == "reassign":
-        options = {**base.method_options, "directed": directed}
+        options = {**base.method_options, "directed": directed, "tie_seed": tie_seed}
         if base.provenance.method == "congestion":
             options["capacity_constrained"] = hard_capacity
         reassigner = Reassigner(
@@ -104,6 +131,7 @@ def disrupt(
             method=base.provenance.method,
             options=options,
             directed=directed,
+            affected_baseline=affected_baseline,
         )
     results = []
     skipped = []
@@ -125,7 +153,10 @@ def disrupt(
             full = tables.pop("link_flows")
             results.append(
                 ScenarioResult(
-                    scenario=scenario, **tables, _link_flows=lambda full=full: full
+                    scenario=scenario,
+                    **tables,
+                    _link_flows=lambda full=full: full,
+                    _base_flow=reassigner.base_flow,
                 )
             )
     else:
@@ -138,8 +169,10 @@ def disrupt(
             directed=directed,
             reroute_changed=reroute_changed,
             skip_unaffected=skip_unaffected,
-            detail=True,
+            detail="full",
             threads=None,
+            tie_seed=tie_seed,
+            affected_baseline=affected_baseline,
         )
         for evaluated, tables in zip(run.summary["evaluated"], run.details):
             if not evaluated:

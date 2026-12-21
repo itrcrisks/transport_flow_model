@@ -96,6 +96,7 @@ def test_removal_only_unchanged(links, od):
         "flow",
         "link_path",
         "cost",
+        "base_row",
     ]
 
 
@@ -122,6 +123,7 @@ def test_removal_with_cost_change_changes_detour(links, od):
             "flow": 3,
             "link_path": ["CD"],
             "cost": 10,
+            "base_row": 1,
         }
     ]
     assert result.isolated.num_rows == 0
@@ -191,6 +193,7 @@ def test_cost_only_scenario_reprices_kept_paths(links, od):
             "flow": 3,
             "link_path": ["CD"],
             "cost": 4,
+            "base_row": 1,
         }
     ]
     assert _records(result.losses) == [
@@ -219,6 +222,7 @@ def test_reroute_changed_moves_flow_off_expensive_link(links, od):
             "flow": 10,
             "link_path": ["AB", "BD"],
             "cost": 11,
+            "base_row": 0,
         }
     ]
     assert kept.losses.to_pylist()[0]["rerouting_loss"] == 90  # 10 trips, 9 more each

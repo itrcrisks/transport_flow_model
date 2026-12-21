@@ -59,6 +59,7 @@ def _assign_congestion(
     min_residual_flow: float = 0.0,
     threads: int | None = None,
     progress: Callable[[dict[str, Any]], object] | None = None,
+    tie_seed: int | None = None,
 ) -> dict:
     """Load demand in rounds, recomputing congested link costs between them.
 
@@ -191,6 +192,7 @@ def _assign_congestion(
                 progress=forward,
                 include_paths=True,
                 index_paths=True,
+                tie_seed=tie_seed,
             )
             slice_rounds += 1
             new_flows = np.asarray(

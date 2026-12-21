@@ -82,6 +82,7 @@ class Reassigner:
     method: str
     options: Mapping[str, Any]
     directed: bool
+    affected_baseline: bool = False
 
     def __post_init__(self) -> None:
         if self.method not in REASSIGN_METHODS:
@@ -175,7 +176,10 @@ class Reassigner:
             rerouted = self.base_paths.slice(0, 0)
             link_flows = _background_only(table, background, model)
 
-        losses = _losses(rerouted, self.base_paths)
+        # Pair means over all baseline paths, or only the rerouted ones.
+        losses = _losses(
+            rerouted, affected if self.affected_baseline else self.base_paths
+        )
         spillover = _spillover(unaffected, link_flows)
         isolated_table = pa.concat_tables(
             [t.cast(isolated[0].schema) for t in isolated if t.num_rows]
@@ -193,6 +197,7 @@ class Reassigner:
             "link_flow_changes": pa.table(
                 {
                     "link_id": self.links["link_id"].take(pa.array(changed)),
+                    "link_index": pa.array(changed, pa.int64()),
                     "flow_change": pa.array(change[changed], pa.float64()),
                 }
             ),
@@ -257,8 +262,9 @@ def _method_cost_model(
 
 
 def _losses(rerouted: pa.Table, base_paths: pa.Table) -> pa.Table:
-    """Per rerouted pair: its flow, mean baseline cost over all its baseline
-    paths, mean cost of its new paths, and flow times the difference."""
+    """Per rerouted pair: its flow, mean baseline cost over its paths in
+    ``base_paths``, mean cost of its new paths, and flow times the
+    difference."""
     new = pair_means(rerouted, rerouted["cost"]).rename_columns(
         ["origin_id", "destination_id", "flow", "disrupted_cost"]
     )

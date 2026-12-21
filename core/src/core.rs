@@ -139,6 +139,8 @@ struct AdjacentEdge {
     edge_index: usize,
     edge_cost: f64,
     order: usize,
+    /// Which of two equal-cost ways into a node wins: the lower rank.
+    rank: usize,
 }
 
 /// A graph in compressed sparse row form: the arcs leaving node `n` are
@@ -158,6 +160,10 @@ struct Graph<'a> {
 struct SearchBuffers {
     best_cost: Vec<f64>,
     prev_edge: Vec<Option<usize>>,
+    /// Tie rank of `prev_edge`.
+    prev_rank: Vec<usize>,
+    /// Nodes this search has settled (taken off the heap at their least cost).
+    settled: Vec<bool>,
     /// Nodes whose `best_cost` this search has set.
     touched: Vec<usize>,
     /// Destinations this search must still settle.
@@ -170,6 +176,8 @@ impl SearchBuffers {
         Self {
             best_cost: vec![f64::INFINITY; node_count],
             prev_edge: vec![None; node_count],
+            prev_rank: vec![usize::MAX; node_count],
+            settled: vec![false; node_count],
             touched: Vec::new(),
             is_target: vec![false; node_count],
             heap: BinaryHeap::new(),
@@ -180,6 +188,8 @@ impl SearchBuffers {
         for node in self.touched.drain(..) {
             self.best_cost[node] = f64::INFINITY;
             self.prev_edge[node] = None;
+            self.prev_rank[node] = usize::MAX;
+            self.settled[node] = false;
         }
         self.heap.clear();
     }
@@ -187,10 +197,20 @@ impl SearchBuffers {
 
 impl<'a> Graph<'a> {
     fn new(edges: &'a [Edge], directed: bool) -> Self {
-        Self::new_with_filter(edges, directed, None)
+        Self::new_with_filter(edges, directed, None, None)
     }
 
-    fn new_with_filter(edges: &'a [Edge], directed: bool, edge_allowed: Option<&[bool]>) -> Self {
+    /// The graph of the `edges` allowed by `edge_allowed`. Ties between
+    /// equal-cost paths go to the lower link position, or with `tie_seed`
+    /// to the lower position in a random order of the links.
+    fn new_with_filter(
+        edges: &'a [Edge],
+        directed: bool,
+        edge_allowed: Option<&[bool]>,
+        tie_seed: Option<u64>,
+    ) -> Self {
+        let ranks = tie_seed.map(|seed| shuffled(edges.len(), seed));
+        let rank = |edge_index: usize| ranks.as_ref().map_or(edge_index, |ranks| ranks[edge_index]);
         let node_count = max_node_id(edges).map_or(0, |node_id| node_id + 1);
         let allowed = |edge_index: usize| {
             edge_allowed.is_none_or(|allowed| allowed.get(edge_index).copied().unwrap_or(true))
@@ -216,6 +236,7 @@ impl<'a> Graph<'a> {
             edge_index: 0,
             edge_cost: 0.0,
             order: 0,
+            rank: 0,
         };
         let mut arcs = vec![placeholder; first_out[node_count]];
         let mut next_slot = first_out.clone();
@@ -235,6 +256,7 @@ impl<'a> Graph<'a> {
                     edge_index,
                     edge_cost: edge.cost,
                     order: sequence,
+                    rank: rank(edge_index),
                 },
             );
             sequence += 1;
@@ -246,6 +268,7 @@ impl<'a> Graph<'a> {
                         edge_index,
                         edge_cost: edge.cost,
                         order: sequence,
+                        rank: rank(edge_index),
                     },
                 );
                 sequence += 1;
@@ -304,8 +327,14 @@ impl<'a> Graph<'a> {
     /// With `targets`, the search stops once every target is settled; the
     /// costs and predecessors of the targets, and of the nodes on their
     /// paths, are then final. With no targets it settles every reachable
-    /// node. Ties break by the order of the links in the input, so a search
-    /// finds the same paths whether or not it stops early.
+    /// node.
+    ///
+    /// Of two ways into a node that cost the same (to within
+    /// `CAPACITY_EPSILON`), the one over the link of lower rank wins (see
+    /// [`Self::new_with_filter`]). With positive link costs every such way
+    /// is found before the node is settled, so the paths do not depend on
+    /// the order of the search, and a search finds the same paths whether
+    /// or not it stops early.
     fn search(
         &self,
         origin: usize,
@@ -337,9 +366,12 @@ impl<'a> Graph<'a> {
         let mut counter = 1usize;
 
         while let Some(state) = buffers.heap.pop() {
-            if state.cost > buffers.best_cost[state.node] + CAPACITY_EPSILON {
+            if buffers.settled[state.node]
+                || state.cost > buffers.best_cost[state.node] + CAPACITY_EPSILON
+            {
                 continue;
             }
+            buffers.settled[state.node] = true;
             if buffers.is_target[state.node] {
                 buffers.is_target[state.node] = false;
                 remaining -= 1;
@@ -362,12 +394,20 @@ impl<'a> Graph<'a> {
                     }
                     buffers.best_cost[next] = next_cost;
                     buffers.prev_edge[next] = Some(adjacent.edge_index);
+                    buffers.prev_rank[next] = adjacent.rank;
                     buffers.heap.push(QueueState {
                         cost: next_cost,
                         order: adjacent.order + counter,
                         node: next,
                     });
                     counter += 1;
+                } else if !buffers.settled[next]
+                    && next_cost <= buffers.best_cost[next] + CAPACITY_EPSILON
+                    && adjacent.rank < buffers.prev_rank[next]
+                {
+                    // An equal-cost way in over a lower-ranked link.
+                    buffers.prev_edge[next] = Some(adjacent.edge_index);
+                    buffers.prev_rank[next] = adjacent.rank;
                 }
             }
         }
@@ -527,6 +567,10 @@ pub struct AllocationOptions {
     /// the same up to ties between equal-cost paths; this is for checking
     /// that, and for comparing run times.
     pub reroute_all: bool,
+    /// Break ties between equal-cost paths by a random order of the links
+    /// drawn from this seed, rather than by link position: for testing how
+    /// sensitive flows on parallel links are to which path wins.
+    pub tie_seed: Option<u64>,
 }
 
 impl Default for AllocationOptions {
@@ -537,6 +581,7 @@ impl Default for AllocationOptions {
             min_residual_flow: 0.0,
             threads: None,
             reroute_all: false,
+            tie_seed: None,
         }
     }
 }
@@ -634,7 +679,7 @@ fn allocate_with_filter(
         if capacity_constrained {
             allocate_capacity_constrained(edges, demands, directed, edge_allowed, options, progress)
         } else {
-            allocate_unconstrained(edges, demands, directed, edge_allowed)
+            allocate_unconstrained(edges, demands, directed, edge_allowed, options.tie_seed)
         }
     })
 }
@@ -708,9 +753,11 @@ pub fn disrupt_with_reroute_edges(
         failed_edges,
         capacity_constrained,
         directed,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn disrupt_with_preprocessed(
     edges: &[Edge],
     affected_flows: &[OdFlow],
@@ -719,6 +766,7 @@ pub fn disrupt_with_preprocessed(
     failed_edges: &[usize],
     capacity_constrained: bool,
     directed: bool,
+    tie_seed: Option<u64>,
 ) -> DisruptionOutput {
     let max_known_edge_id = [
         max_edge_id_in_paths(
@@ -774,7 +822,10 @@ pub fn disrupt_with_preprocessed(
         capacity_constrained,
         directed,
         Some(&edge_allowed),
-        &AllocationOptions::default(),
+        &AllocationOptions {
+            tie_seed,
+            ..AllocationOptions::default()
+        },
         None,
     );
     let network_flows =
@@ -841,8 +892,9 @@ fn allocate_unconstrained(
     demands: &[Demand],
     directed: bool,
     edge_allowed: Option<&[bool]>,
+    tie_seed: Option<u64>,
 ) -> AllocationOutput {
-    let graph = Graph::new_with_filter(edges, directed, edge_allowed);
+    let graph = Graph::new_with_filter(edges, directed, edge_allowed, tie_seed);
     let groups = group_by_origin(demands.iter().collect(), |demand| demand.origin);
 
     // One search per origin, in parallel; collecting keeps origin order, so
@@ -922,7 +974,7 @@ fn allocate_capacity_constrained(
     options: &AllocationOptions,
     progress: Option<Progress<'_>>,
 ) -> AllocationOutput {
-    let graph = Graph::new_with_filter(edges, directed, edge_allowed);
+    let graph = Graph::new_with_filter(edges, directed, edge_allowed, options.tie_seed);
     let mut residual_capacity = initial_residual_capacity(edges);
     let mut pending = demands
         .iter()
@@ -1432,6 +1484,26 @@ fn edge_flags(edge_ids: &[usize], max_edge_id: Option<usize>) -> Vec<bool> {
     flags
 }
 
+/// A random order of `0..n` from `seed`: element `i` is item `i`'s rank.
+/// SplitMix64 drives a Fisher-Yates shuffle, so the order is the same on
+/// every platform and needs no random number crate.
+fn shuffled(n: usize, seed: u64) -> Vec<usize> {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut order = (0..n).collect::<Vec<_>>();
+    for i in (1..n).rev() {
+        let j = (next() % (i as u64 + 1)) as usize;
+        order.swap(i, j);
+    }
+    order
+}
+
 fn max_node_id(edges: &[Edge]) -> Option<usize> {
     edges.iter().flat_map(|edge| [edge.from, edge.to]).max()
 }
@@ -1472,6 +1544,60 @@ mod tests {
             capacity,
             flow: 0.0,
         }
+    }
+
+    /// A -> D two ways at equal cost: A-B-D, whose last link comes later
+    /// in the input, and A-C-D. The search reaches B first, so taking the
+    /// first way found would pick A-B-D; the lower-ranked last link wins.
+    fn tied_routes() -> Vec<Edge> {
+        vec![
+            edge(0, 1, 0, 1.0, None), // A -> B
+            edge(0, 2, 1, 1.0, None), // A -> C
+            edge(2, 3, 2, 1.0, None), // C -> D
+            edge(1, 3, 3, 1.0, None), // B -> D
+        ]
+    }
+
+    fn tied_path(tie_seed: Option<u64>) -> Vec<usize> {
+        let edges = tied_routes();
+        let options = AllocationOptions {
+            tie_seed,
+            ..AllocationOptions::default()
+        };
+        let demand = [Demand {
+            origin: 0,
+            destination: 3,
+            flow: 1.0,
+        }];
+        let output = allocate_with_options(&edges, &demand, false, true, &options, None);
+        output.od_flows[0].link_path.clone()
+    }
+
+    #[test]
+    fn ties_go_to_the_lower_link_position() {
+        // C -> D (position 2) beats B -> D (position 3).
+        assert_eq!(tied_path(None), vec![1, 2]);
+    }
+
+    #[test]
+    fn tie_seed_picks_a_tied_path_reproducibly() {
+        let paths = (0..32)
+            .map(|seed| tied_path(Some(seed)))
+            .collect::<Vec<_>>();
+        // Each seed gives one of the two tied paths, the same every time.
+        assert!(paths
+            .iter()
+            .all(|path| *path == vec![1, 2] || *path == vec![0, 3]));
+        assert!(paths.contains(&vec![0, 3]) && paths.contains(&vec![1, 2]));
+        assert_eq!(tied_path(Some(7)), tied_path(Some(7)));
+    }
+
+    #[test]
+    fn shuffled_is_a_permutation() {
+        let mut order = shuffled(100, 42);
+        assert_ne!(order, (0..100).collect::<Vec<_>>());
+        order.sort_unstable();
+        assert_eq!(order, (0..100).collect::<Vec<_>>());
     }
 
     #[test]

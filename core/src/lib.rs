@@ -73,6 +73,7 @@ impl PyPreparedNetwork {
         progress=None,
         include_paths=true,
         index_paths=false,
+        tie_seed=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn allocate<'py>(
@@ -88,6 +89,7 @@ impl PyPreparedNetwork {
         progress: Option<Py<PyAny>>,
         include_paths: bool,
         index_paths: bool,
+        tie_seed: Option<u64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         if !(0.0..1.0).contains(&residual_tolerance) {
             return Err(PyValueError::new_err(format!(
@@ -108,6 +110,7 @@ impl PyPreparedNetwork {
             min_residual_flow,
             threads,
             reroute_all: false,
+            tie_seed,
         };
 
         // The first error from the progress callback (or a pending signal),
@@ -216,7 +219,10 @@ impl PyPreparedDisruption {
         reroute_changed=false,
         skip_unaffected=true,
         detail=false,
+        detail_paths=true,
         threads=None,
+        tie_seed=None,
+        affected_baseline=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn sweep<'py>(
@@ -229,7 +235,10 @@ impl PyPreparedDisruption {
         reroute_changed: bool,
         skip_unaffected: bool,
         detail: bool,
+        detail_paths: bool,
         threads: Option<usize>,
+        tie_seed: Option<u64>,
+        affected_baseline: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         if threads == Some(0) {
             return Err(PyValueError::new_err("threads must be at least 1"));
@@ -251,7 +260,10 @@ impl PyPreparedDisruption {
             reroute_changed,
             skip_unaffected,
             detail,
+            detail_paths,
             threads,
+            tie_seed,
+            affected_baseline,
         };
         let network = &self.network;
         let paths = &self.paths;
@@ -312,6 +324,14 @@ impl PyPreparedDisruption {
                     tables.set_item("isolated_od", isolated)?;
                     tables.set_item("losses", losses)?;
                     tables.set_item("repriced", repriced)?;
+                    tables.set_item("repriced_rows", detail.repriced_rows.clone())?;
+                    let (initial, disrupted): (Vec<Vec<f64>>, Vec<Vec<f64>>) = detail
+                        .measure_means
+                        .iter()
+                        .map(|means| means.iter().copied().unzip())
+                        .unzip();
+                    tables.set_item("measure_initial", initial)?;
+                    tables.set_item("measure_disrupted", disrupted)?;
                     tables.set_item(
                         "link_positions",
                         detail
@@ -470,6 +490,7 @@ fn allocate_ffi<'py>(
         None,
         true,
         false,
+        None,
     )
 }
 

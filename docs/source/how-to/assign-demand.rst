@@ -2,13 +2,29 @@ Assign Demand to Least-Cost Paths
 =================================
 
 :func:`~transport_flow_model.assign` with ``method="sequential"`` puts each
-OD pair's demand on its least-cost path, one pair at a time. The result
+OD pair's demand on its least-cost path. Pairs do not depend on the order
+of the demand rows: with ``capacity_constrained=True``, pairs that ask for
+more of a link than it has left in a loading round share what is left in
+proportion to their demand (see :doc:`constrain-by-capacity`). The result
 holds the aggregate link flows, a cost per OD pair, any demand that could
 not be assigned, and — when asked for — the paths themselves.
 
 This is a single all-or-nothing pass: it takes no account of the congestion
 the assigned flow itself causes. For a solution where no traveller can
 improve their own cost by switching route, see :doc:`../explanation/equilibrium`.
+
+When two paths cost the same (to within ``1e-9``), the pair takes the one
+whose links come earlier in the network table: at each node, the way in over
+the lower link position wins. Where parallel links or routes tie, as
+parallel bus routes serving the same stops often do, all of a pair's flow
+goes to one of them; totals over the parallel links are unaffected. To see
+how much per-route flows depend on it, assign with a few values of
+``tie_seed``, which breaks ties by a random order of the links instead.
+Disruption rerouting breaks ties with the baseline's ``tie_seed``, read from
+``base.method_options``. A baseline rebuilt with
+:meth:`~transport_flow_model.AssignmentResult.from_tables` only has it if
+passed, as ``method_options={"tie_seed": ...}``; otherwise pass ``tie_seed``
+to ``disrupt`` or ``sweep``.
 
 Single OD pair
 --------------
@@ -143,3 +159,35 @@ exact, since all of a pair's paths and any remainder are scaled alike.
 :func:`~transport_flow_model.disrupt` and :func:`~transport_flow_model.sweep`
 split their rerouted, repriced, isolated and per-pair loss tables by the same
 classes when the baseline has them; their summaries stay totals.
+
+Split paths into rides
+----------------------
+
+Some costs are not sums over links. A stage fare depends on where a bus ride
+starts and ends; a boarding charge applies once per ride.
+:func:`~transport_flow_model.path_runs` splits each path into runs of
+consecutive links that share a key, such as ``route_id``, with any link
+attribute at the first and last link of each run and any attribute summed
+over it. Links whose key is null (walks, boarding and alighting links) end a
+run. ``first`` and ``last`` take the value at the run's literal first and
+last link, null if that link has none; with ``skip_nulls=True`` they take the
+first and last value present instead, for attributes only some links carry,
+such as stages set only at fare-stage stops:
+
+>>> import pyarrow as pa
+>>> from transport_flow_model import path_runs
+>>> rides = pa.table(
+...     {
+...         "link_id": ["walk", "b1", "b2", "b3"],
+...         "route_id": [None, "42", "42", "77"],
+...         "stage_from": [None, 1, 2, 5],
+...         "stage_to": [None, 2, 3, 6],
+...     }
+... )
+>>> journey = pa.table({"link_path": [["walk", "b1", "b2", "b3"]]})
+>>> runs = path_runs(journey, rides, "route_id", first=["stage_from"], last=["stage_to"])
+>>> runs.select(["route_id", "first_stage_from", "last_stage_to"]).to_pylist()
+[{'route_id': '42', 'first_stage_from': 1, 'last_stage_to': 3}, {'route_id': '77', 'first_stage_from': 5, 'last_stage_to': 6}]
+
+Join the runs to a fare table on route and stages, sum by ``path_row``, and
+join that to ``paths``.

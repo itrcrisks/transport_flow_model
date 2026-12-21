@@ -109,6 +109,7 @@ class PreparedNetwork:
         progress: Callable[[dict[str, Any]], object] | None = None,
         include_paths: bool = True,
         index_paths: bool = False,
+        tie_seed: int | None = None,
     ) -> dict[str, Any]:
         """Allocate OD demand; see :func:`allocate`."""
         result = self._inner.allocate(
@@ -122,6 +123,7 @@ class PreparedNetwork:
             progress,
             include_paths,
             index_paths,
+            tie_seed,
         )
         report = result.pop("report")
         tables = {name: _from_ffi_stream(payload) for name, payload in result.items()}
@@ -172,7 +174,10 @@ class PreparedDisruption:
         reroute_changed: bool = False,
         skip_unaffected: bool = True,
         detail: bool = False,
+        detail_paths: bool = True,
         threads: int | None = None,
+        tie_seed: int | None = None,
+        affected_baseline: bool = False,
     ) -> dict[str, Any]:
         """Evaluate many scenarios in parallel against the baseline paths.
 
@@ -187,7 +192,11 @@ class PreparedDisruption:
         ``repriced_flow``, ``rerouting_loss`` and ``measure_losses``, one
         list per measure), and with ``detail``, ``details``: per scenario,
         ``rerouted_flows``, ``isolated_od``, ``losses`` and ``repriced``
-        tables, and ``link_positions`` and ``link_flow_changes``.
+        tables, ``link_positions`` and ``link_flow_changes``, ``repriced_rows``
+        (the baseline path row of each repriced row), and ``measure_initial``
+        and ``measure_disrupted`` (per measure, each ``losses`` row's mean per
+        trip before and after). With ``detail_paths=False`` the path tables
+        and link changes are left empty.
         """
         result = self._inner.sweep(
             list(scenarios),
@@ -197,19 +206,34 @@ class PreparedDisruption:
             reroute_changed,
             skip_unaffected,
             detail,
+            detail_paths,
             threads,
+            tie_seed,
+            affected_baseline,
         )
         if detail:
             result["details"] = [
                 {
                     name: _from_ffi_stream(value)
-                    if name not in ("link_positions", "link_flow_changes")
+                    if name not in _PLAIN_DETAIL
                     else value
                     for name, value in tables.items()
                 }
                 for tables in result["details"]
             ]
         return result
+
+
+#: Detail entries the extension returns as Python lists, not tables.
+_PLAIN_DETAIL = frozenset(
+    {
+        "link_positions",
+        "link_flow_changes",
+        "repriced_rows",
+        "measure_initial",
+        "measure_disrupted",
+    }
+)
 
 
 def prepare(network: pa.Table | pa.RecordBatch | pd.DataFrame) -> PreparedNetwork:
@@ -238,6 +262,7 @@ def allocate(
     progress: Callable[[dict[str, Any]], object] | None = None,
     include_paths: bool = True,
     index_paths: bool = False,
+    tie_seed: int | None = None,
 ) -> dict[str, Any]:
     """Allocate OD demand to least-cost paths.
 
@@ -271,6 +296,12 @@ def allocate(
     link positions in network link order, ``int32``) instead of
     ``link_path`` (lists of link ids).
 
+    Of two paths that cost the same (to within ``1e-9``), the one whose
+    links come earlier in the network table wins: at each node, the way in
+    over the lower link position. ``tie_seed`` breaks ties by a random order
+    of the links drawn from that seed instead, to test how much flows on
+    parallel links depend on it.
+
     ``report`` holds ``rounds`` (the list of those dicts), and the flow
     unassigned because of the tolerances (``flow_below_tolerance``) or
     because the rounds ran out (``flow_at_max_rounds``).
@@ -286,6 +317,7 @@ def allocate(
         progress=progress,
         include_paths=include_paths,
         index_paths=index_paths,
+        tie_seed=tie_seed,
     )
 
 

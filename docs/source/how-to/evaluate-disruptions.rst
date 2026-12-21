@@ -204,7 +204,7 @@ scenario also makes ``CD`` cost 10, so the cheapest detour is the direct link
 >>> result.rerouted.to_pylist()
 [{'origin_id': 'A', 'destination_id': 'D', 'flow': 10.0, 'link_path': ['AD'], 'cost': 5.0}]
 >>> result.repriced.to_pylist()
-[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'link_path': ['CD'], 'cost': 10.0}]
+[{'origin_id': 'C', 'destination_id': 'D', 'flow': 3.0, 'link_path': ['CD'], 'cost': 10.0, 'base_row': 1}]
 >>> result.losses.select(["origin_id", "initial_cost", "disrupted_cost", "rerouting_loss"]).to_pylist()
 [{'origin_id': 'A', 'initial_cost': 2.0, 'disrupted_cost': 5.0, 'rerouting_loss': 30.0}, {'origin_id': 'C', 'initial_cost': 2.0, 'disrupted_cost': 10.0, 'rerouting_loss': 24.0}]
 >>> results.summary().to_pylist()
@@ -217,9 +217,11 @@ The two kinds of flow are treated differently:
 - Flows whose baseline path uses a link whose cost changed, but no removed
   link, keep their path by default. They are listed in
   ``ScenarioResult.repriced`` with their new path cost (the baseline path cost
-  plus the cost changes along it) and are included in ``losses``.
-- ``initial_cost`` in ``losses`` is always the pair's baseline cost per
-  trip, and ``rerouting_loss`` is the pair's flow times the extra cost per
+  plus the cost changes along it) and ``base_row``, the row of the
+  baseline's ``paths`` each one is; they are included in ``losses``.
+- ``initial_cost`` in ``losses`` is the pair's mean baseline cost per
+  trip (over all its paths; with ``loss_baseline="affected"``, over the
+  rerouted and repriced ones), and ``rerouting_loss`` is the pair's flow times the extra cost per
   trip, rerouted and repriced flow together.
 
 Reroute flows on links whose cost changed
@@ -286,6 +288,22 @@ example a bus diversion that takes longer:
 per-pair loss tables and the links whose flow changed. Its whole link table,
 ``link_flows``, is built only when read, so a detailed sweep of many
 scenarios stays small.
+
+``detail="pairs"`` returns the per-pair tables only, ``losses`` and
+``isolated``, without the rerouted and repriced paths: about twice as quick
+as full detail, and much smaller. With ``measures``, ``losses`` then has
+each pair's mean per trip before and after (``minutes_initial``,
+``minutes_disrupted``) and the change summed over its trips
+(``minutes_loss``), which is what a per-pair impact analysis needs.
+
+For a detailed run over many scenarios, :func:`~transport_flow_model.sweep_iter`
+yields each scenario's summary row and result in turn, evaluating them in
+parallel chunks, so only one chunk is held in memory at a time:
+
+.. code-block:: python
+
+    for row, result in tfm.sweep_iter(network, scenarios, base, detail="pairs"):
+        write(row["scenario_id"], result.losses)  # then let it go
 
 Congested baselines
 -------------------

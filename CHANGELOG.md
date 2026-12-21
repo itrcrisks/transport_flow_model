@@ -88,6 +88,43 @@ the versioning policy in the documentation).
 
 ### Added
 
+- `ScenarioResult.isolated_by_pair()`: `isolated` summed over reasons, as
+  `AssignmentResult.unassigned_by_pair()`.
+- `loss_baseline="pair" | "affected"` for `disrupt`, `sweep` and
+  `sweep_iter`: measure each pair's loss (and measure changes) against its
+  mean over all its baseline paths (default, as before) or over only the
+  paths rerouted or repriced, which counts the full loss of trips moved off
+  a pair's cheapest path.
+- `path_runs(paths, links, key, first=, last=, sums=)`: each path split
+  into runs of consecutive links sharing a key (a ride on one route), with
+  attributes at each run's first and last link and sums over it. For
+  pricing stage fares; vectorised (4 million path links in about 0.6 s).
+  `first` and `last` take the literal first and last link's value;
+  `skip_nulls=True` takes the first and last value present, for attributes
+  only some links carry.
+- `tie_seed` for every assignment method, `disrupt`, `sweep` and
+  `sweep_iter` (and `core.allocate`): ties between equal-cost paths are
+  broken by a random link order from that seed, to test how much flows on
+  parallel links (parallel bus routes, say) depend on which path wins.
+  Rerouting uses the baseline's seed unless given one.
+- `sweep_iter(...)`: `sweep` one scenario at a time, yielding each
+  summary row and `ScenarioResult` in input order. Scenarios run in
+  parallel chunks (`chunk_size`), so a detailed run holds one chunk in
+  memory rather than every scenario's tables.
+- `sweep(..., detail="pairs")`: per-pair tables only (`losses`,
+  `isolated`), without the path tables: much smaller and quicker than full
+  detail. With `measures`, `losses` gains `<measure>_initial`,
+  `<measure>_disrupted` and `<measure>_loss` per pair (also with full
+  detail), computed in the Rust engine.
+- `disrupt` and `sweep` take `path_ids="id" | "index"` to choose how
+  rerouted and repriced paths name links, whatever the baseline used.
+- `ScenarioResult.flow_array()`: the scenario's flow on every link, in
+  network link order, without building the link table; `link_flow_changes`
+  gains `link_index` (each link's position in the network link table).
+- `ScenarioResult.repriced` gains `base_row`, the row of `base.paths` each
+  kept path is (not set for a baseline assigned with `classes`).
+- `AssignmentResult.unassigned_by_pair()`: `unassigned` summed over
+  reasons, one row per pair.
 - `AssignmentResult.capacity` (`"hard"`, `"soft"`, `"none"`, or `None` when
   unknown) and `AssignmentResult.method_options` (the options a method ran
   with, defaults resolved), also accepted by `AssignmentResult.from_tables`.
@@ -245,6 +282,20 @@ the versioning policy in the documentation).
 
 ### Changed
 
+- The assignment benchmark gives each repeat of a built-in method its own
+  `tie_seed`, so its median relative gap is over tie orders rather than
+  one order's luck. `"congestion"` is benchmarked with BPR costs in ten
+  demand slices.
+- `LinkPathIndex.rows` and `rows_by_link` look link ids up in an index
+  built once, rather than hashing every link id on each call: about 100
+  times faster on a 200,000-link network (0.16 ms against 20 ms a call).
+- **Ties between equal-cost paths no longer depend on the order of the
+  search:** at each node the way in over the lower link position wins
+  (before, whichever the search found first). Flows can move between
+  parallel equal-cost links. Equilibrium methods take a different route to
+  the same equilibrium: `"msa"` on SiouxFalls now reaches a gap of 1e-3 in
+  987 passes (was 743; across tie seeds, 782 to 950), at the same
+  objective. The documented SiouxFalls figures are updated.
 - **Rust core:** arrow 60. Tables cross into Rust through arrow's own
   pyarrow bridge rather than hand-written capsule code (no `unsafe` left in
   the Arrow layer), and come back as `pyarrow.RecordBatchReader`s. Numeric

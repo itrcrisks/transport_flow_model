@@ -12,6 +12,8 @@ Outputs (under ``--output-dir``, default ``benchmark_results/assignment``):
 - ``assignment_benchmark_<timestamp>.parquet`` (and ``latest.parquet``):
   one row per case with the gap trajectory.
 - ``summary.json``: per-case medians, usable as a regression baseline.
+  Each repeat of a built-in method uses its own ``tie_seed`` (the repeat
+  number), so the median relative gap is over tie orders.
 - ``report.md`` and per-instance ``<instance>_gap_vs_time.png`` plots.
 
 Pass ``--baseline summary.json`` to fail (exit 1) on >``--max-slowdown``
@@ -257,6 +259,11 @@ def run_case(case: dict) -> dict:
         }
     else:
         options = {"max_iterations": case["iterations"]}
+    if case["method"] in ("sequential", "congestion", "msa"):
+        # Each repeat breaks ties between equal-cost paths differently, so
+        # the summary's median gap is over tie orders rather than one lucky
+        # or unlucky order (SiouxFalls has many exact ties).
+        options["tie_seed"] = case["repeat"]
     try:
         result = assign(network, demand, method=case["method"], **options)
     except NotImplementedError as error:

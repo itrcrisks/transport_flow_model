@@ -27,7 +27,7 @@ Implemented methods
     ``cost_model``, ``capacity_constrained``, ``directed``, ``max_rounds``,
     ``slices``, ``saturation_share``, ``saturation_flow``,
     ``residual_tolerance``, ``min_residual_flow``, ``threads``,
-    ``progress``, ``vehicle_type`` and ``max_iterations`` (for the Li et al.
+    ``progress``, ``tie_seed``, ``vehicle_type`` and ``max_iterations`` (for the Li et al.
     model).
 
 ``"msa"``
@@ -184,9 +184,16 @@ def assign(
 
         - ``"sequential"``: ``capacity_constrained``, ``directed``,
           ``max_rounds``, ``residual_tolerance``, ``min_residual_flow``,
-          ``threads``, ``progress``.
+          ``threads``, ``progress``, ``tie_seed``.
         - ``"msa"``: ``max_iterations``, ``target_gap``, ``time_limit_s``,
-          ``cost_model``, ``distance_cost``, ``directed``.
+          ``cost_model``, ``distance_cost``, ``directed``, ``tie_seed``.
+
+        Of two paths that cost the same (to within ``1e-9``), the one whose
+        links come earlier in the network table wins. ``tie_seed`` (all
+        methods) breaks such ties by a random order of the links drawn from
+        that seed instead: assign with a few seeds to see how much flows on
+        parallel links, such as parallel bus routes, depend on which path
+        wins.
 
         An option the chosen method does not declare raises
         :class:`TypeError`.

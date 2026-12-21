@@ -17,6 +17,11 @@ class LinkDelta:
     ``value`` must be finite and non-negative and replaces the link cost; a
     ``scale`` must be finite and non-negative and multiplies the baseline
     link cost.
+
+    A delta on another attribute, such as ``"minutes"``, changes a measure:
+    it needs that attribute named in ``sweep(..., measures=[...])``, and
+    :func:`~transport_flow_model.disrupt` (which takes no measures) refuses
+    it.
     """
 
     link_id: Any

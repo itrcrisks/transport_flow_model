@@ -85,3 +85,26 @@ def test_isolated_flow_has_reasons(network):
         network, [Scenario.remove_links("cut", ["BC"])], base=base
     ).results
     assert _reasons(result.isolated) == [("A", "C", 4.0, "no_path")]
+
+
+def test_unassigned_by_pair_sums_reasons():
+    import pyarrow as pa
+
+    from transport_flow_model import AssignmentResult
+
+    result = AssignmentResult.from_tables(
+        pa.table({"link_id": ["AB"], "flow": [0.0]}),
+        unassigned=pa.table(
+            {
+                "origin_id": ["A", "A", "C"],
+                "destination_id": ["B", "B", "B"],
+                "flow": [2.0, 1.0, 4.0],
+                "reason": ["capacity", "max_rounds", "no_path"],
+            }
+        ),
+    )
+    totals = {
+        (row["origin_id"], row["destination_id"]): row["flow"]
+        for row in result.unassigned_by_pair().to_pylist()
+    }
+    assert totals == {("A", "B"): 3.0, ("C", "B"): 4.0}

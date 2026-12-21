@@ -179,3 +179,20 @@ def test_a_backend_writing_ids_is_converted(network, demand):
     finally:
         del METHODS["ids-only"]
     assert result.paths["link_index_path"].to_pylist() == [[0, 1]]
+
+
+def test_disruption_results_name_links_as_asked(network, demand):
+    base = assign(network, demand, include_paths=True)
+    links = network.to_table()
+    by_index = sweep(network, SCENARIOS, base, detail=True, path_ids="index")
+    by_id = sweep(network, SCENARIOS, base, detail=True)
+    for scenario in SCENARIOS:
+        indexed = by_index.details[scenario.id].rerouted
+        assert "link_index_path" in indexed.column_names
+        assert _records(paths_to_ids(indexed, links)) == _records(
+            by_id.details[scenario.id].rerouted
+        )
+    (result, *_) = disrupt(network, SCENARIOS, base, path_ids="index").results
+    assert "link_index_path" in result.rerouted.column_names
+    with pytest.raises(ValueError, match="path_ids"):
+        sweep(network, SCENARIOS, base, path_ids="name")
