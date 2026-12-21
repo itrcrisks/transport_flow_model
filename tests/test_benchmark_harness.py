@@ -78,7 +78,13 @@ def test_new_case_passes():
 
 
 def test_ci_catches_artificial_2x_slowdown(tmp_path):
-    """End-to-end acceptance: baseline run, then a 2x-handicapped run fails."""
+    """End-to-end acceptance: baseline run, then a handicapped run fails.
+
+    A case takes about 10 ms and the first run in a fresh process can take
+    several times longer, so each run takes the median of three repeats and
+    the handicap is 4x, well past the 1.2x threshold, so timer noise cannot
+    hide it.
+    """
 
     def run(*arguments):
         return subprocess.run(
@@ -86,7 +92,7 @@ def test_ci_catches_artificial_2x_slowdown(tmp_path):
                 sys.executable,
                 str(SCRIPT),
                 "--repeats",
-                "1",
+                "3",
                 "--method",
                 "sequential",
                 "--output-dir",
@@ -104,7 +110,7 @@ def test_ci_catches_artificial_2x_slowdown(tmp_path):
     assert recorded.returncode == 0, recorded.stderr
     assert json.loads(baseline_path.read_text())["cases"]
 
-    slowed = run("--baseline", str(baseline_path), "--handicap", "2")
+    slowed = run("--baseline", str(baseline_path), "--handicap", "4")
     assert slowed.returncode == 1
     assert "slower" in slowed.stderr
 

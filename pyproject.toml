@@ -25,29 +25,43 @@ dev = [
 doc = ["sphinx", "pydata-sphinx-theme"]
 
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
-build-backend = "hatchling.build"
-
-[tool.hatch.version]
-source = "vcs"
-
-[tool.hatch.build.hooks.vcs]
-version-file = "src/transport_flow_model/_version.py"
-
-[tool.hatch.build.targets.sdist]
-include = ["/src"]
+# maturin builds the Rust extension (transport_flow_model._core) and packages
+# the Python sources under src/. The package version comes from Cargo.toml.
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [tool.maturin]
 module-name = "transport_flow_model._core"
 python-source = "src"
 manifest-path = "Cargo.toml"
+# The sdist holds what is needed to build: Cargo.toml, Cargo.lock, core/
+# (Rust sources), src/ (Python sources and package data), pyproject.toml,
+# README.md, LICENSE and CHANGELOG.md. Everything else that cargo would
+# package from the repository root (examples, scripts, tests, docs, CI and
+# local build or benchmark output) is left out.
+exclude = [
+    { path = ".github/**/*", format = "sdist" },
+    { path = ".gitattributes", format = "sdist" },
+    { path = ".gitignore", format = "sdist" },
+    { path = "benchmark_data/**/*", format = "sdist" },
+    { path = "benchmark_results/**/*", format = "sdist" },
+    { path = "config.*.json", format = "sdist" },
+    { path = "DEVELOPMENT.md", format = "sdist" },
+    { path = "docs/**/*", format = "sdist" },
+    { path = "example/**/*", format = "sdist" },
+    { path = "pixi.lock", format = "sdist" },
+    { path = "profile_results/**/*", format = "sdist" },
+    { path = "scripts/**/*", format = "sdist" },
+    { path = "target/**/*", format = "sdist" },
+    { path = "tests/**/*", format = "sdist" },
+]
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
 [tool.pixi.pypi-dependencies]
-transport-flow-model = { path = ".", editable = true }
+nismod-tfm = { path = ".", editable = true }
 
 [tool.pixi.tasks]
 
@@ -59,6 +73,7 @@ bench = "python scripts/benchmark_assignment.py"
 benchmark-scripts = "python scripts/benchmark_flow_scripts.py"
 benchmark-scripts-smoke = "python scripts/benchmark_flow_scripts.py --config config.example.json --repeats 1 --max-seconds 30"
 prepare-benchmark-data = "python scripts/benchmark_preparation.py"
+profile-gap-cost = "python scripts/profile_gap_cost.py"
 profile-flow-allocation = "python scripts/profile_flow_scripts.py --script allocation"
 profile-flow-disruptions = "python scripts/profile_flow_scripts.py --script disruptions"
 profile-flow-scripts = "python scripts/profile_flow_scripts.py"
@@ -67,7 +82,7 @@ extension-test = "cargo test"
 extension-bench = "cargo bench"
 lint = "ruff check"
 format = "ruff format"
-test = "python -m pytest tests"
+test = { cmd = "python -m pytest tests -n 2 --cov=transport_flow_model --cov-report=term", depends-on = ["extension-build"] }
 
 [tool.pixi.feature.doc.tasks]
 docs = "cd docs && make html"

@@ -1,6 +1,11 @@
 version: 7
 platforms:
 - name: linux-64
+  virtual-packages:
+  - __unix=0=0
+  - __linux=4.18
+  - __glibc=2.28
+  - __archspec=0=x86_64
 environments:
   default:
     channels:
@@ -30,7 +35,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.5.20-hbd8a1cb_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.14-8_cp314.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2025c-hc9c84f9_1.conda
-      - pypi: .
+      - pypi: ./
       - pypi: https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/04/54/6f679c435d28e0a568d8e8a7c0a93a09010818634c3c3907fc98d8983770/roman_numerals-4.1.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/04/5f/9ff93450ba96b09c7c2b3f81c94de31c89f92292f1380261bd7195bea4ea/contourpy-1.3.3-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
@@ -352,26 +357,26 @@ packages:
   purls: []
   size: 119135
   timestamp: 1767016325805
-- pypi: .
-  name: transport-flow-model
+- pypi: ./
+  name: nismod-tfm
   requires_dist:
-  - geopandas
   - igraph
+  - geopandas
   - pandas
   - pyarrow
   - pydantic>=2
   - tqdm
-  - matplotlib>=3.8 ; extra == 'dev'
-  - maturin>=1.9,<2 ; extra == 'dev'
-  - osmnx>=2.0.0,<3 ; extra == 'dev'
-  - py-spy>=0.4.2,<0.5 ; extra == 'dev'
-  - pyinstrument>=5.1.2,<6 ; extra == 'dev'
   - pytest ; extra == 'dev'
   - pytest-cov ; extra == 'dev'
   - pytest-xdist ; extra == 'dev'
   - ruff ; extra == 'dev'
-  - pydata-sphinx-theme ; extra == 'doc'
+  - osmnx>=2.0.0,<3 ; extra == 'dev'
+  - py-spy>=0.4.2,<0.5 ; extra == 'dev'
+  - maturin>=1.9,<2 ; extra == 'dev'
+  - pyinstrument>=5.1.2,<6 ; extra == 'dev'
+  - matplotlib>=3.8 ; extra == 'dev'
   - sphinx ; extra == 'doc'
+  - pydata-sphinx-theme ; extra == 'doc'
   requires_python: '>=3.10'
 - pypi: https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl
   name: docutils

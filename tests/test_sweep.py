@@ -1,0 +1,201 @@
+"""sweep(): many scenarios in parallel, as summaries, matching disrupt()."""
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pytest
+
+from transport_flow_model import (
+    Demand,
+    LinkDelta,
+    Network,
+    Scenario,
+    assign,
+    datasets,
+    disrupt,
+    sweep,
+)
+
+SUMMARY_COLUMNS = ("rerouted_flow", "isolated_flow", "rerouting_loss", "repriced_flow")
+
+
+@pytest.fixture
+def small():
+    # A -> D uses AB, BD (cost 2); detours A-C-D (cost 4) and AD (cost 5).
+    # C -> D uses CD (cost 2). "minutes" doubles cost, to check measures.
+    links = pd.DataFrame(
+        {
+            "edge_from": ["A", "B", "A", "C", "A"],
+            "edge_to": ["B", "D", "C", "D", "D"],
+            "edge_id": ["AB", "BD", "AC", "CD", "AD"],
+            "cost": [1.0, 1.0, 2.0, 2.0, 5.0],
+            "minutes": [2.0, 2.0, 4.0, 4.0, 10.0],
+            "capacity": [100, 100, 100, 100, 6],
+        }
+    )
+    od = pd.DataFrame(
+        {"origin_id": ["A", "C"], "destination_id": ["D", "D"], "value": [10.0, 3.0]}
+    )
+    network = Network(links)
+    base = assign(network, Demand(od), include_paths=True, capacity_constrained=True)
+    return network, base
+
+
+SCENARIOS = [
+    Scenario.remove_links("AB", ["AB"]),
+    Scenario.remove_links("CD", ["CD"]),
+    Scenario.remove_links("AB+CD", ["AB", "CD"]),
+    Scenario.remove_links("no-flow", ["AD"]),
+    Scenario.from_changes("diversion", remove=["BD"], cost={"CD": 10}),
+    Scenario.from_changes("dearer", cost={"BD": 4}),
+    Scenario.from_changes("cheaper", cost_scale={"CD": 0.5}),
+    Scenario.remove_links("unknown", ["XX"]),
+]
+
+
+def _summary(table):
+    return table.to_pandas().set_index("scenario_id")
+
+
+@pytest.mark.parametrize("reroute_changed", [False, True])
+@pytest.mark.parametrize("skip_unaffected", [True, False])
+def test_summary_matches_disrupt(small, reroute_changed, skip_unaffected):
+    network, base = small
+    options = {
+        "capacity_constrained": True,
+        "reroute_changed": reroute_changed,
+        "skip_unaffected": skip_unaffected,
+    }
+    expected = _summary(disrupt(network, SCENARIOS, base=base, **options).summary())
+    swept = sweep(network, SCENARIOS, base, **options)
+    got = _summary(swept.summary)
+    assert list(got.index) == [scenario.id for scenario in SCENARIOS]
+    assert set(got.index[got.evaluated]) == set(expected.index)
+    for scenario_id, row in expected.iterrows():
+        for column in SUMMARY_COLUMNS:
+            assert got.loc[scenario_id, column] == pytest.approx(row[column]), (
+                scenario_id,
+                column,
+            )
+    skipped = got[~got.evaluated]
+    assert (skipped[list(SUMMARY_COLUMNS)] == 0).all().all()
+
+
+def test_details_match_disrupt(small):
+    network, base = small
+    expected = {
+        result.scenario.id: result
+        for result in disrupt(
+            network, SCENARIOS, base=base, capacity_constrained=True
+        ).results
+    }
+    swept = sweep(network, SCENARIOS, base, detail=True)
+    base_flows = base.link_flows.to_pandas().set_index("edge_id")["flow"]
+    for scenario_id, result in expected.items():
+        detail = swept.details[scenario_id]
+        for name in ("rerouted", "isolated", "repriced"):
+            got = getattr(detail, name).to_pandas()
+            want = getattr(result, name)
+            want = want.to_pandas() if want is not None else got.iloc[0:0]
+            for frame in (got, want):
+                if "edge_path" in frame:
+                    frame["edge_path"] = frame["edge_path"].map(tuple)
+            key = list(got.columns)
+            assert got.sort_values(key).to_dict("records") == want[key].sort_values(
+                key
+            ).to_dict("records"), (scenario_id, name)
+        losses = detail.losses.to_pandas().sort_values(["origin_id", "destination_id"])
+        want = result.losses.to_pandas().sort_values(["origin_id", "destination_id"])
+        pd.testing.assert_frame_equal(
+            losses.reset_index(drop=True),
+            want.reset_index(drop=True),
+            check_dtype=False,
+        )
+        # Link flow changes are the scenario's link flows less the baseline.
+        after = result.link_flows.to_pandas().set_index("edge_id")["flow"]
+        changes = (after - base_flows).loc[lambda c: c.abs() > 1e-9]
+        got_changes = detail.link_flow_changes.to_pandas().set_index("edge_id")[
+            "flow_change"
+        ]
+        pd.testing.assert_series_equal(
+            got_changes.sort_index(),
+            changes.sort_index(),
+            check_names=False,
+            check_dtype=False,
+        )
+
+
+def test_measure_loss_follows_the_measure(small):
+    network, base = small
+    removals = [s for s in SCENARIOS if not s.changed_links]
+    swept = _summary(sweep(network, removals, base, measures=["minutes"]).summary)
+    # Minutes are twice the cost on every link, and removals change neither.
+    assert swept["minutes_loss"].to_list() == pytest.approx(
+        (2 * swept["rerouting_loss"]).to_list()
+    )
+
+
+def test_scenario_can_change_a_measure(small):
+    network, base = small
+    slower = Scenario(
+        "slower",
+        deltas=(
+            LinkDelta("CD", "minutes", value=7.0),
+            LinkDelta("CD", "cost", value=3.0),
+        ),
+    )
+    swept = _summary(sweep(network, [slower], base, measures=["minutes"]).summary)
+    # C -> D keeps its path: 3 trips, 1 more in cost and 3 more in minutes.
+    assert swept.loc["slower", "repriced_flow"] == 3
+    assert swept.loc["slower", "rerouting_loss"] == pytest.approx(3.0)
+    assert swept.loc["slower", "minutes_loss"] == pytest.approx(9.0)
+
+
+def test_rejects_unknown_attributes(small):
+    network, base = small
+    odd = Scenario("odd", deltas=(LinkDelta("CD", "lanes", value=1.0),))
+    with pytest.raises(NotImplementedError, match="lanes"):
+        sweep(network, [odd], base)
+    with pytest.raises(ValueError, match="hours"):
+        sweep(network, SCENARIOS, base, measures=["hours"])
+
+
+@pytest.fixture(scope="module")
+def siouxfalls():
+    """SiouxFalls with tight capacities, so rerouting competes for them."""
+    instance = datasets.load_tntp("siouxfalls")
+    links = Network.from_tntp(instance).to_table()
+    capacity = pc.multiply(pc.cast(links["capacity"], pa.float64()), 0.05)
+    links = links.set_column(links.column_names.index("capacity"), "capacity", capacity)
+    network = Network(links)
+    base = assign(
+        network,
+        Demand.from_tntp(instance),
+        include_paths=True,
+        capacity_constrained=True,
+    )
+    scenarios = [
+        Scenario.remove_links(f"lose_{edge_id}", [edge_id])
+        for edge_id in links["edge_id"].to_pylist()[:40]
+    ]
+    return network, base, scenarios
+
+
+def test_single_link_failures_match_disrupt(siouxfalls):
+    network, base, scenarios = siouxfalls
+    expected = _summary(
+        disrupt(network, scenarios, base=base, capacity_constrained=True).summary()
+    )
+    got = _summary(sweep(network, scenarios, base).summary)
+    assert got.evaluated.all()
+    for column in SUMMARY_COLUMNS:
+        assert got.loc[expected.index, column].to_list() == pytest.approx(
+            expected[column].to_list(), rel=1e-9, abs=1e-6
+        ), column
+
+
+def test_sweep_does_not_depend_on_threads(siouxfalls):
+    network, base, scenarios = siouxfalls
+    one = sweep(network, scenarios, base, threads=1).summary
+    four = sweep(network, scenarios, base, threads=4).summary
+    assert one.equals(four)

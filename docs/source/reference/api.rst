@@ -30,10 +30,30 @@ Assignment
    :members:
    :undoc-members:
 
+Cost functions
+--------------
+
+.. automodule:: transport_flow_model.costs
+   :members:
+
+Convergence
+-----------
+
+.. automodule:: transport_flow_model.convergence
+   :members:
+   :undoc-members:
+
 Disruption
 ----------
 
 .. automodule:: transport_flow_model.disruption
+   :members:
+   :undoc-members:
+
+Paths
+-----
+
+.. automodule:: transport_flow_model.paths
    :members:
    :undoc-members:
 
@@ -72,3 +92,9 @@ should use the API above; see :doc:`versioning`.
 .. automodule:: transport_flow_model.model
    :members: Network, OD, ODFlows, NetworkFlows, compute_losses
    :no-index:
+
+OD constraints and validation
+-----------------------------
+
+.. automodule:: transport_flow_model.constraints
+   :members:

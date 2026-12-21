@@ -226,12 +226,12 @@ def run_case(case: dict) -> dict:
     from transport_flow_model import (
         Demand,
         Network,
+        __version__,
         assign,
         core,
         datasets,
         relative_gap,
     )
-    from transport_flow_model._version import __version__
 
     instance = datasets.load_tntp(case["instance"])
     network = Network.from_tntp(instance)
@@ -239,6 +239,13 @@ def run_case(case: dict) -> dict:
     best_known = datasets.BEST_KNOWN.get(case["instance"])
     distance_cost = best_known.distance_cost if best_known is not None else 0.0
 
+    if case["method"] == "congestion":
+        # Without a cost model, "congestion" is the Li et al. (2026) GB road
+        # model, which needs GB link columns the TNTP instances do not have.
+        return {
+            "skipped": "congestion is the Li et al. GB road model, which needs "
+            "GB link columns that TNTP instances lack"
+        }
     options = (
         {} if case["method"] == "sequential" else {"max_iterations": case["iterations"]}
     )

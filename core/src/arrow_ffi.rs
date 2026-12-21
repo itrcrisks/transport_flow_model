@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
@@ -204,6 +204,130 @@ impl<'a> IdColumn<'a> {
     }
 }
 
+/// A numeric column resolved and downcast once per batch.
+///
+/// Mirrors [`IdColumn`]: the row loops that build `Edge`, `Demand` and
+/// `OdFlow` values used to call `column_by_name` and walk a `downcast_ref`
+/// chain for every cell, which dominated the cost of parsing a network.
+enum NumericColumn<'a> {
+    Float64(&'a Float64Array),
+    Float32(&'a Float32Array),
+    Int8(&'a Int8Array),
+    Int16(&'a Int16Array),
+    Int32(&'a Int32Array),
+    Int64(&'a Int64Array),
+    UInt8(&'a UInt8Array),
+    UInt16(&'a UInt16Array),
+    UInt32(&'a UInt32Array),
+    UInt64(&'a UInt64Array),
+}
+
+impl<'a> NumericColumn<'a> {
+    fn new(array: &'a dyn Array, name: &str) -> Result<Self, String> {
+        match array.data_type() {
+            DataType::Float64 => Ok(Self::Float64(
+                array.as_any().downcast_ref::<Float64Array>().unwrap(),
+            )),
+            DataType::Float32 => Ok(Self::Float32(
+                array.as_any().downcast_ref::<Float32Array>().unwrap(),
+            )),
+            DataType::Int8 => Ok(Self::Int8(
+                array.as_any().downcast_ref::<Int8Array>().unwrap(),
+            )),
+            DataType::Int16 => Ok(Self::Int16(
+                array.as_any().downcast_ref::<Int16Array>().unwrap(),
+            )),
+            DataType::Int32 => Ok(Self::Int32(
+                array.as_any().downcast_ref::<Int32Array>().unwrap(),
+            )),
+            DataType::Int64 => Ok(Self::Int64(
+                array.as_any().downcast_ref::<Int64Array>().unwrap(),
+            )),
+            DataType::UInt8 => Ok(Self::UInt8(
+                array.as_any().downcast_ref::<UInt8Array>().unwrap(),
+            )),
+            DataType::UInt16 => Ok(Self::UInt16(
+                array.as_any().downcast_ref::<UInt16Array>().unwrap(),
+            )),
+            DataType::UInt32 => Ok(Self::UInt32(
+                array.as_any().downcast_ref::<UInt32Array>().unwrap(),
+            )),
+            DataType::UInt64 => Ok(Self::UInt64(
+                array.as_any().downcast_ref::<UInt64Array>().unwrap(),
+            )),
+            _ => Err(format!("column {name} must be numeric")),
+        }
+    }
+
+    /// Resolve `name` in `batch`, or `None` when the column is absent.
+    fn optional(batch: &'a RecordBatch, name: &str) -> Result<Option<Self>, String> {
+        match batch.column_by_name(name) {
+            Some(array) => Self::new(array.as_ref(), name).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Resolve `name` in `batch`, erroring when the column is absent.
+    fn required(batch: &'a RecordBatch, name: &str) -> Result<Self, String> {
+        Self::new(required_column(batch, name)?.as_ref(), name)
+    }
+
+    fn is_null(&self, row: usize) -> bool {
+        match self {
+            Self::Float64(array) => array.is_null(row),
+            Self::Float32(array) => array.is_null(row),
+            Self::Int8(array) => array.is_null(row),
+            Self::Int16(array) => array.is_null(row),
+            Self::Int32(array) => array.is_null(row),
+            Self::Int64(array) => array.is_null(row),
+            Self::UInt8(array) => array.is_null(row),
+            Self::UInt16(array) => array.is_null(row),
+            Self::UInt32(array) => array.is_null(row),
+            Self::UInt64(array) => array.is_null(row),
+        }
+    }
+
+    fn value_unchecked(&self, row: usize) -> f64 {
+        match self {
+            Self::Float64(array) => array.value(row),
+            Self::Float32(array) => array.value(row) as f64,
+            Self::Int8(array) => array.value(row) as f64,
+            Self::Int16(array) => array.value(row) as f64,
+            Self::Int32(array) => array.value(row) as f64,
+            Self::Int64(array) => array.value(row) as f64,
+            Self::UInt8(array) => array.value(row) as f64,
+            Self::UInt16(array) => array.value(row) as f64,
+            Self::UInt32(array) => array.value(row) as f64,
+            Self::UInt64(array) => array.value(row) as f64,
+        }
+    }
+
+    /// Value at `row`; nulls are an error.
+    fn value(&self, name: &str, row: usize) -> Result<f64, String> {
+        if self.is_null(row) {
+            return Err(format!("column {name} cannot contain null values"));
+        }
+        Ok(self.value_unchecked(row))
+    }
+}
+
+/// Value at `row` from an optional column, falling back to `default` when the
+/// column is absent or the value is null.
+fn numeric_or_default(column: Option<&NumericColumn>, row: usize, default: f64) -> f64 {
+    match column {
+        Some(column) if !column.is_null(row) => column.value_unchecked(row),
+        _ => default,
+    }
+}
+
+/// Value at `row` from an optional column, `None` when absent or null.
+fn optional_numeric(column: Option<&NumericColumn>, row: usize) -> Option<f64> {
+    match column {
+        Some(column) if !column.is_null(row) => Some(column.value_unchecked(row)),
+        _ => None,
+    }
+}
+
 pub struct PreparedNetwork {
     pub edges: Vec<Edge>,
     edge_ids: Vec<ExternalId>,
@@ -212,20 +336,20 @@ pub struct PreparedNetwork {
     node_id_to_internal: HashMap<ExternalId, usize>,
     edge_kind: IdKind,
     node_kind: IdKind,
+    /// Write paths as `edge_index_path` (link positions) rather than as
+    /// `edge_path` (link ids).
+    pub index_paths: bool,
 }
+
+/// Column holding paths as lists of link positions in network link order.
+pub const INDEX_PATH_COLUMN: &str = "edge_index_path";
 
 pub struct PreparedDemands {
     pub demands: Vec<Demand>,
 }
 
-pub struct PreparedOdFlows {
-    pub inputs: DisruptionInputs,
-    pub failed_edges: Vec<usize>,
-}
-
 pub struct DisruptionInputs {
     pub affected_flows: Vec<OdFlow>,
-    pub current_edge_flows: Vec<f64>,
     pub initial_costs_by_od: Vec<(usize, usize, f64)>,
 }
 
@@ -307,18 +431,27 @@ pub fn prepare_demands_ffi(
     prepare_demands_batches(&batches, network)
 }
 
-pub fn prepare_od_flows_ffi(
+pub fn prepare_od_paths_ffi(
     table: &Bound<'_, PyAny>,
-    failed_edges: &Bound<'_, PyAny>,
     network: &mut PreparedNetwork,
-) -> Result<PreparedOdFlows, String> {
-    let failed_edges = decode_failed_edges(failed_edges, network)?;
+) -> Result<PreparedOdPaths, String> {
     let batches = read_batches_from_pyarrow_table(table)?;
-    let inputs = prepare_disruption_inputs_batches(&batches, &failed_edges, network)?;
-    Ok(PreparedOdFlows {
-        inputs,
-        failed_edges,
-    })
+    prepare_od_paths_batches(&batches, network)
+}
+
+pub fn decode_failed_edges_ffi(
+    failed_edges: &Bound<'_, PyAny>,
+    network: &PreparedNetwork,
+) -> Result<Vec<usize>, String> {
+    decode_failed_edges(failed_edges, network)
+}
+
+pub fn prepare_skim_pairs_ffi(
+    table: &Bound<'_, PyAny>,
+    network: &mut PreparedNetwork,
+) -> Result<Vec<(usize, usize)>, String> {
+    let batches = read_batches_from_pyarrow_table(table)?;
+    prepare_skim_pairs_batches(&batches, network)
 }
 
 pub fn allocation_to_ffi<'py>(
@@ -334,19 +467,19 @@ pub fn allocation_to_ffi<'py>(
     ))
 }
 
+/// Four Arrow streams: the tables of a disruption result.
+pub type FourStreams<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+);
+
 pub fn disruption_to_ffi<'py>(
     py: Python<'py>,
     output: &DisruptionOutput,
     network: &PreparedNetwork,
-) -> Result<
-    (
-        Bound<'py, PyAny>,
-        Bound<'py, PyAny>,
-        Bound<'py, PyAny>,
-        Bound<'py, PyAny>,
-    ),
-    String,
-> {
+) -> Result<FourStreams<'py>, String> {
     let (rerouted_flows, network_flows, isolated_od, losses) =
         disruption_to_batches(output, network)?;
     Ok((
@@ -357,7 +490,7 @@ pub fn disruption_to_ffi<'py>(
     ))
 }
 
-fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, String> {
+pub fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, String> {
     let node_kind = first_id_kind(batches, "edge_from")?;
     let edge_kind = first_id_kind(batches, "edge_id")?;
     let mut node_ids = Vec::new();
@@ -373,6 +506,9 @@ fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, S
         ensure_compatible_id_kind("edge_from", node_kind, "edge_from", from.kind())?;
         ensure_compatible_id_kind("edge_to", node_kind, "edge_to", to.kind())?;
         ensure_compatible_id_kind("edge_id", edge_kind, "edge_id", id.kind())?;
+        let cost = NumericColumn::optional(batch, "cost")?;
+        let capacity = NumericColumn::optional(batch, "capacity")?;
+        let flow = NumericColumn::optional(batch, "flow")?;
 
         for row in 0..batch.num_rows() {
             let edge_external_id = id.value("edge_id", row)?;
@@ -398,9 +534,9 @@ fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, S
                 from,
                 to,
                 id: edge_id,
-                cost: numeric_value_or_default(batch, "cost", row, 1.0)?,
-                capacity: optional_numeric_value(batch, "capacity", row)?,
-                flow: numeric_value_or_default(batch, "flow", row, 0.0)?,
+                cost: numeric_or_default(cost.as_ref(), row, 1.0),
+                capacity: optional_numeric(capacity.as_ref(), row),
+                flow: numeric_or_default(flow.as_ref(), row, 0.0),
             });
         }
     }
@@ -413,6 +549,7 @@ fn prepare_network_batches(batches: &[RecordBatch]) -> Result<PreparedNetwork, S
         node_id_to_internal,
         edge_kind,
         node_kind,
+        index_paths: false,
     })
 }
 
@@ -431,32 +568,130 @@ fn prepare_demands_batches(
             "edge_from",
             destinations.kind(),
         )?;
+        let flows = NumericColumn::required(batch, "flow")?;
         for row in 0..batch.num_rows() {
             let origin = network.intern_node_id(origins.value("origin_id", row)?);
             let destination = network.intern_node_id(destinations.value("destination_id", row)?);
             demands.push(Demand {
                 origin,
                 destination,
-                flow: required_numeric_value(batch, "flow", row)?,
+                flow: flows.value("flow", row)?,
             });
         }
     }
     Ok(PreparedDemands { demands })
 }
 
-fn prepare_disruption_inputs_batches(
+fn prepare_skim_pairs_batches(
     batches: &[RecordBatch],
-    failed_edges: &[usize],
     network: &mut PreparedNetwork,
-) -> Result<DisruptionInputs, String> {
-    let mut failed_edge_flags = vec![false; network.edge_ids.len().max(1)];
-    for edge_id in failed_edges {
-        failed_edge_flags[*edge_id] = true;
+) -> Result<Vec<(usize, usize)>, String> {
+    let mut pairs = Vec::with_capacity(batches.iter().map(RecordBatch::num_rows).sum());
+    for batch in batches {
+        let origins = id_column(batch, "origin_id")?;
+        let destinations = id_column(batch, "destination_id")?;
+        ensure_compatible_id_kind("origin_id", network.node_kind, "edge_from", origins.kind())?;
+        ensure_compatible_id_kind(
+            "destination_id",
+            network.node_kind,
+            "edge_from",
+            destinations.kind(),
+        )?;
+        for row in 0..batch.num_rows() {
+            let origin = network.intern_node_id(origins.value("origin_id", row)?);
+            let destination = network.intern_node_id(destinations.value("destination_id", row)?);
+            pairs.push((origin, destination));
+        }
+    }
+    Ok(pairs)
+}
+
+/// Baseline OD paths parsed once, for reuse across disruption scenarios.
+///
+/// Reading a path table is the bulk of a scenario's cost — it is typically
+/// far larger than the link table — and none of it depends on which links
+/// fail. Only [`Self::for_failed_edges`] does, and that is a scan over
+/// already-parsed rows.
+pub struct PreparedOdPaths {
+    flows: Vec<OdFlow>,
+    /// Baseline flow per link, summed over every path. Scenario-independent.
+    current_edge_flows: Vec<f64>,
+    /// CSR index over internal link ids: the rows of `flows` whose path uses
+    /// link `e` are `rows_by_edge[indptr[e]..indptr[e + 1]]`, ascending.
+    ///
+    /// A `Vec<Vec<u32>>` would be one heap allocation per link, which does
+    /// not scale to the 10M-edge networks in `DEVELOPMENT.md`.
+    indptr: Vec<u32>,
+    rows_by_edge: Vec<u32>,
+    /// Each OD pair's flow-weighted mean baseline path cost, over all its
+    /// paths: the initial cost of its rerouted trips.
+    mean_cost_by_od: HashMap<(usize, usize), f64>,
+}
+
+impl PreparedOdPaths {
+    /// Baseline flow per link, in internal link order.
+    pub fn current_edge_flows(&self) -> &[f64] {
+        &self.current_edge_flows
     }
 
-    let mut current_edge_flows = vec![0.0; network.edge_ids.len()];
-    let mut affected_flows = Vec::new();
-    let mut initial_costs_by_od: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    /// The baseline path rows, in path-table order.
+    pub(crate) fn flows(&self) -> &[OdFlow] {
+        &self.flows
+    }
+
+    /// Each OD pair's flow-weighted mean baseline path cost.
+    pub(crate) fn mean_cost_by_od(&self) -> &HashMap<(usize, usize), f64> {
+        &self.mean_cost_by_od
+    }
+
+    /// The disruption inputs for one set of failed links.
+    ///
+    /// Reaches only the paths that use a failed link, so the cost is
+    /// proportional to the flow a scenario affects rather than to the size
+    /// of the baseline path set.
+    pub fn for_failed_edges(&self, failed_edges: &[usize]) -> DisruptionInputs {
+        let mut rows = Vec::new();
+        for edge_id in failed_edges {
+            if let Some(slice) = self.rows_for_edge(*edge_id) {
+                rows.extend_from_slice(slice);
+            }
+        }
+        // Sorting does double duty: it drops the duplicate a path picks up
+        // when it uses two failed links, and it restores path-table row
+        // order, which reaches the output through
+        // `demands_from_affected_flows`.
+        rows.sort_unstable();
+        rows.dedup();
+
+        let affected_flows = rows
+            .into_iter()
+            .map(|row| self.flows[row as usize].clone())
+            .collect::<Vec<_>>();
+        let initial_costs_by_od =
+            crate::core::initial_costs_for(&affected_flows, &self.mean_cost_by_od);
+        DisruptionInputs {
+            affected_flows,
+            initial_costs_by_od,
+        }
+    }
+
+    pub(crate) fn rows_for_edge(&self, edge_id: usize) -> Option<&[u32]> {
+        let start = *self.indptr.get(edge_id)? as usize;
+        let end = *self.indptr.get(edge_id + 1)? as usize;
+        Some(&self.rows_by_edge[start..end])
+    }
+}
+
+fn prepare_od_paths_batches(
+    batches: &[RecordBatch],
+    network: &mut PreparedNetwork,
+) -> Result<PreparedOdPaths, String> {
+    let n_links = network.edge_ids.len();
+    let mut current_edge_flows = vec![0.0; n_links];
+    let mut flows = Vec::with_capacity(batches.iter().map(RecordBatch::num_rows).sum());
+    // Counts for the CSR index, accumulated in the parse pass that already
+    // walks every path; only the fill pass below is extra work.
+    let mut uses_per_edge = vec![0u32; n_links];
 
     for batch in batches {
         let origins = id_column(batch, "origin_id")?;
@@ -468,54 +703,152 @@ fn prepare_disruption_inputs_batches(
             "edge_from",
             destinations.kind(),
         )?;
-        let edge_paths = required_column(batch, "edge_path")?;
-        ensure_edge_path_kind(edge_paths.as_ref(), network.edge_kind)?;
+        // Paths are link ids (`edge_path`) or link positions
+        // (`edge_index_path`); outputs follow the form of the input.
+        let index_paths = batch.column_by_name(INDEX_PATH_COLUMN).cloned();
+        network.index_paths = index_paths.is_some();
+        let edge_paths = match &index_paths {
+            Some(paths) => paths.clone(),
+            None => {
+                let paths = required_column(batch, "edge_path")?;
+                ensure_edge_path_kind(paths.as_ref(), network.edge_kind)?;
+                paths.clone()
+            }
+        };
+        let flow_column = NumericColumn::required(batch, "flow")?;
+        let cost_column = NumericColumn::required(batch, "cost")?;
 
         for row in 0..batch.num_rows() {
             let origin = network.intern_node_id(origins.value("origin_id", row)?);
             let destination = network.intern_node_id(destinations.value("destination_id", row)?);
-            let flow = numeric_value(required_column(batch, "flow")?.as_ref(), "flow", row)?;
-            let cost = numeric_value(required_column(batch, "cost")?.as_ref(), "cost", row)?;
-            let edge_path = external_edge_path_value(edge_paths.as_ref(), row, network)?;
+            let flow = flow_column.value("flow", row)?;
+            let cost = cost_column.value("cost", row)?;
+            let edge_path = if index_paths.is_some() {
+                index_path_value(edge_paths.as_ref(), row, n_links)?
+            } else {
+                external_edge_path_value(edge_paths.as_ref(), row, network)?
+            };
 
-            let mut is_affected = false;
             for edge_id in &edge_path {
                 current_edge_flows[*edge_id] += flow;
-                if failed_edge_flags[*edge_id] {
-                    is_affected = true;
-                }
+                uses_per_edge[*edge_id] += 1;
             }
 
-            if is_affected {
-                *initial_costs_by_od
-                    .entry((origin, destination))
-                    .or_insert(0.0) += cost;
-                affected_flows.push(OdFlow {
-                    origin,
-                    destination,
-                    flow,
-                    edge_path,
-                    cost,
-                });
-            }
+            flows.push(OdFlow {
+                origin,
+                destination,
+                flow,
+                edge_path,
+                cost,
+            });
         }
     }
 
-    let initial_costs_by_od = initial_costs_by_od
-        .into_iter()
-        .map(|((origin, destination), cost)| (origin, destination, cost))
-        .collect::<Vec<_>>();
+    let (indptr, rows_by_edge) = build_edge_index(&flows, &uses_per_edge);
 
-    Ok(DisruptionInputs {
-        affected_flows,
+    Ok(PreparedOdPaths {
+        mean_cost_by_od: crate::core::mean_cost_by_od(&flows),
+        flows,
         current_edge_flows,
-        initial_costs_by_od,
+        indptr,
+        rows_by_edge,
     })
+}
+
+/// CSR index from link to the rows of `flows` whose path uses it.
+///
+/// `uses_per_edge` is the count already accumulated while parsing, so this is
+/// a single fill pass. Rows land in ascending order per link because `flows`
+/// is walked in order.
+fn build_edge_index(flows: &[OdFlow], uses_per_edge: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let mut indptr = Vec::with_capacity(uses_per_edge.len() + 1);
+    let mut total = 0u32;
+    indptr.push(0);
+    for uses in uses_per_edge {
+        total += uses;
+        indptr.push(total);
+    }
+
+    let mut rows_by_edge = vec![0u32; total as usize];
+    let mut next = indptr.clone();
+    for (row, flow) in flows.iter().enumerate() {
+        for edge_id in &flow.edge_path {
+            rows_by_edge[next[*edge_id] as usize] = row as u32;
+            next[*edge_id] += 1;
+        }
+    }
+
+    (indptr, rows_by_edge)
 }
 
 impl PreparedNetwork {
     fn intern_node_id(&mut self, value: ExternalId) -> usize {
         intern_node(value, &mut self.node_ids, &mut self.node_id_to_internal)
+    }
+
+    /// Number of links in the prepared network.
+    pub fn n_links(&self) -> usize {
+        self.edges.len()
+    }
+
+    /// Number of nodes the network's own links reach.
+    pub fn n_nodes(&self) -> usize {
+        self.node_ids.len()
+    }
+
+    /// A copy of the links with every cost replaced, in network link order,
+    /// leaving this network's own costs untouched. Validated as
+    /// [`Self::set_costs`] is.
+    pub fn edges_with_costs(&self, costs: &[f64]) -> Result<Vec<Edge>, String> {
+        validate_costs(costs, self.edges.len())?;
+        let mut edges = self.edges.clone();
+        for (edge, cost) in edges.iter_mut().zip(costs) {
+            edge.cost = *cost;
+        }
+        Ok(edges)
+    }
+
+    /// Replace every link's cost, in network link order.
+    ///
+    /// This is the one permitted in-place mutation of a prepared network.
+    /// It is safe because nothing derived from costs is cached: `allocate`
+    /// and `skim` rebuild the graph from `edges` on every call, reading
+    /// `edge.cost` as they go, so the next call simply sees the new values.
+    /// Anything cached from costs in future (a contraction hierarchy, say)
+    /// must be invalidated here.
+    ///
+    /// Errors if `costs` is not exactly as long as the edge list, or if any
+    /// value is not finite: an infinite cost would silently make a link
+    /// unreachable rather than expensive, and a NaN would poison every path
+    /// comparison it takes part in.
+    pub fn set_costs(&mut self, costs: &[f64]) -> Result<(), String> {
+        validate_costs(costs, self.edges.len())?;
+        for (edge, cost) in self.edges.iter_mut().zip(costs) {
+            edge.cost = *cost;
+        }
+        Ok(())
+    }
+
+    /// Run `body` against this network, then discard any node ids it
+    /// interned from the call's own inputs.
+    ///
+    /// Demand and path tables may name nodes the network does not have;
+    /// [`prepare_demands_batches`] interns those so results can be labelled
+    /// with them. When the prepared network is reused across calls that
+    /// must not leak, so each call's additions are rolled back here. The
+    /// cost is proportional to the number of unknown ids, not to the size
+    /// of the network.
+    pub fn scoped<T>(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let base = self.node_ids.len();
+        let result = body(self);
+        let added: Vec<ExternalId> = self.node_ids.drain(base..).collect();
+        for id in added {
+            self.node_id_to_internal.remove(&id);
+        }
+        result
     }
 }
 
@@ -532,6 +865,65 @@ fn intern_node(
         node_ids.push(value);
         node_id
     }
+}
+
+fn validate_costs(costs: &[f64], n_links: usize) -> Result<(), String> {
+    if costs.len() != n_links {
+        return Err(format!(
+            "costs has {} entries but the network has {n_links} links",
+            costs.len(),
+        ));
+    }
+    for (index, cost) in costs.iter().enumerate() {
+        if !cost.is_finite() {
+            return Err(format!(
+                "costs[{index}] is {cost}, which is not finite; an infinite cost \
+                 would silently make a link unreachable and a NaN would poison \
+                 every path through it"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Internal link indices for a Python iterable of link ids, in order:
+/// `None` for an id that is not in the network.
+pub fn decode_edge_ids_ffi(
+    edge_ids: &Bound<'_, PyAny>,
+    network: &PreparedNetwork,
+) -> Result<Vec<Option<usize>>, String> {
+    let iterator = edge_ids
+        .try_iter()
+        .map_err(|_| "link ids must be an iterable of edge ids".to_string())?;
+    let mut decoded = Vec::new();
+    for value in iterator {
+        let value = value.map_err(|error| error.to_string())?;
+        let external_id = py_external_id(&value, network.edge_kind)?;
+        decoded.push(network.edge_id_to_internal.get(&external_id).copied());
+    }
+    Ok(decoded)
+}
+
+/// Arrow streams for a sweep scenario's detail: rerouted, isolated, losses
+/// and repriced tables, as for [`disruption_to_ffi`].
+pub fn scenario_detail_to_ffi<'py>(
+    py: Python<'py>,
+    detail: &crate::sweep::ScenarioDetail,
+    network: &PreparedNetwork,
+) -> Result<FourStreams<'py>, String> {
+    Ok((
+        batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.rerouted, network)?])?,
+        batches_to_pyarrow_stream(
+            py,
+            vec![demands_batch(
+                &detail.isolated,
+                &detail.isolated_reasons,
+                network,
+            )?],
+        )?,
+        batches_to_pyarrow_stream(py, vec![losses_batch(&detail.losses, network)?])?,
+        batches_to_pyarrow_stream(py, vec![od_flows_batch(&detail.repriced, network)?])?,
+    ))
 }
 
 fn decode_failed_edges(
@@ -631,6 +1023,54 @@ fn id_kind_from_data_type(data_type: &DataType) -> Option<IdKind> {
     }
 }
 
+/// One row of an `edge_index_path` column: link positions, each checked
+/// against the number of links.
+fn index_path_value(array: &dyn Array, row: usize, n_links: usize) -> Result<Vec<usize>, String> {
+    if array.is_null(row) {
+        return Err(format!("{INDEX_PATH_COLUMN} cannot contain null values"));
+    }
+    let values = if let Some(paths) = array.as_any().downcast_ref::<ListArray>() {
+        paths.value(row)
+    } else if let Some(paths) = array.as_any().downcast_ref::<LargeListArray>() {
+        paths.value(row)
+    } else {
+        return Err(format!(
+            "{INDEX_PATH_COLUMN} must be a list of link positions"
+        ));
+    };
+    let positions: Vec<i64> = if let Some(values) = values.as_any().downcast_ref::<Int32Array>() {
+        values
+            .iter()
+            .map(|value| value.map(i64::from).unwrap_or(-1))
+            .collect()
+    } else if let Some(values) = values.as_any().downcast_ref::<Int64Array>() {
+        values.iter().map(|value| value.unwrap_or(-1)).collect()
+    } else if let Some(values) = values.as_any().downcast_ref::<UInt32Array>() {
+        values
+            .iter()
+            .map(|value| value.map(i64::from).unwrap_or(-1))
+            .collect()
+    } else {
+        return Err(format!(
+            "{INDEX_PATH_COLUMN} values must be int32, int64 or uint32 link positions"
+        ));
+    };
+    positions
+        .into_iter()
+        .map(|position| {
+            usize::try_from(position)
+                .ok()
+                .filter(|position| *position < n_links)
+                .ok_or_else(|| {
+                    format!(
+                        "{INDEX_PATH_COLUMN} holds {position}, which is not a link \
+                         position (0 to {n_links} - 1)"
+                    )
+                })
+        })
+        .collect()
+}
+
 fn external_edge_path_value(
     array: &dyn Array,
     row: usize,
@@ -710,49 +1150,23 @@ fn integer_value(array: &dyn Array, name: &str, row: usize) -> Result<usize, Str
     }
 }
 
-fn numeric_value(array: &dyn Array, name: &str, row: usize) -> Result<f64, String> {
-    if array.is_null(row) {
-        return Err(format!("column {name} cannot contain null values"));
-    }
-    if let Some(array) = array.as_any().downcast_ref::<Float64Array>() {
-        Ok(array.value(row))
-    } else if let Some(array) = array.as_any().downcast_ref::<Float32Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<Int64Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<Int32Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<Int16Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<Int8Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt64Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt32Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt16Array>() {
-        Ok(array.value(row) as f64)
-    } else if let Some(array) = array.as_any().downcast_ref::<UInt8Array>() {
-        Ok(array.value(row) as f64)
-    } else {
-        Err(format!("column {name} must be numeric"))
-    }
-}
-
 pub fn read_network_batches(batches: &[RecordBatch]) -> Result<Vec<Edge>, String> {
-    let mut edges = Vec::new();
+    let mut edges = Vec::with_capacity(batches.iter().map(RecordBatch::num_rows).sum());
     for batch in batches {
         let from = required_column(batch, "edge_from")?;
         let to = required_column(batch, "edge_to")?;
         let id = required_column(batch, "edge_id")?;
+        let cost = NumericColumn::optional(batch, "cost")?;
+        let capacity = NumericColumn::optional(batch, "capacity")?;
+        let flow = NumericColumn::optional(batch, "flow")?;
         for row in 0..batch.num_rows() {
             edges.push(Edge {
                 from: integer_value(from.as_ref(), "edge_from", row)?,
                 to: integer_value(to.as_ref(), "edge_to", row)?,
                 id: integer_value(id.as_ref(), "edge_id", row)?,
-                cost: numeric_value_or_default(batch, "cost", row, 1.0)?,
-                capacity: optional_numeric_value(batch, "capacity", row)?,
-                flow: numeric_value_or_default(batch, "flow", row, 0.0)?,
+                cost: numeric_or_default(cost.as_ref(), row, 1.0),
+                capacity: optional_numeric(capacity.as_ref(), row),
+                flow: numeric_or_default(flow.as_ref(), row, 0.0),
             });
         }
     }
@@ -766,7 +1180,7 @@ fn allocation_to_batches(
     Ok((
         od_flows_batch(&output.od_flows, network)?,
         network_flows_batch(&output.network_flows, network)?,
-        demands_batch(&output.unassigned_od, network)?,
+        demands_batch(&output.unassigned_od, &output.unassigned_reasons, network)?,
     ))
 }
 
@@ -777,62 +1191,24 @@ fn disruption_to_batches(
     Ok((
         od_flows_batch(&output.rerouted_flows, network)?,
         network_flows_batch(&output.network_flows, network)?,
-        demands_batch(&output.isolated_od, network)?,
+        demands_batch(&output.isolated_od, &output.isolated_reasons, network)?,
         losses_batch(&output.losses, network)?,
     ))
 }
 
-fn required_numeric_value(batch: &RecordBatch, name: &str, row: usize) -> Result<f64, String> {
-    let array = batch
-        .column_by_name(name)
-        .ok_or_else(|| format!("missing required column {name}"))?;
-    numeric_value(array.as_ref(), name, row)
-}
-
-fn numeric_value_or_default(
-    batch: &RecordBatch,
-    name: &str,
-    row: usize,
-    default: f64,
-) -> Result<f64, String> {
-    let Some(array) = batch.column_by_name(name) else {
-        return Ok(default);
-    };
-    if array.is_null(row) {
-        return Ok(default);
-    }
-    numeric_value(array.as_ref(), name, row)
-}
-
-fn optional_numeric_value(
-    batch: &RecordBatch,
-    name: &str,
-    row: usize,
-) -> Result<Option<f64>, String> {
-    let Some(array) = batch.column_by_name(name) else {
-        return Ok(None);
-    };
-    if array.is_null(row) {
-        return Ok(None);
-    }
-    numeric_value(array.as_ref(), name, row).map(Some)
-}
-
 fn od_flows_batch(rows: &[OdFlow], network: &PreparedNetwork) -> Result<RecordBatch, String> {
-    let edge_path = edge_path_array(rows, network)?;
+    let (path_column, edge_path) = if network.index_paths {
+        (INDEX_PATH_COLUMN, index_path_array(rows)?)
+    } else {
+        ("edge_path", edge_path_array(rows, network)?)
+    };
     let schema = Arc::new(Schema::new(vec![
         Field::new("origin_id", network.node_kind.data_type(), false),
         Field::new("destination_id", network.node_kind.data_type(), false),
         Field::new("flow", DataType::Float64, false),
-        Field::new(
-            "edge_path",
-            DataType::List(Arc::new(Field::new(
-                "item",
-                network.edge_kind.data_type(),
-                true,
-            ))),
-            false,
-        ),
+        // The path array picks its own type (see `edge_path_array`), so the
+        // schema takes its type from the array.
+        Field::new(path_column, edge_path.data_type().clone(), false),
         Field::new("cost", DataType::Float64, false),
     ]));
     RecordBatch::try_new(
@@ -895,12 +1271,21 @@ fn network_flows_batch(
     .map_err(|error| error.to_string())
 }
 
-fn demands_batch(rows: &[Demand], network: &PreparedNetwork) -> Result<RecordBatch, String> {
+/// Unassigned or isolated demand, with a `reason` column for each row.
+fn demands_batch(
+    rows: &[Demand],
+    reasons: &[crate::core::UnassignedReason],
+    network: &PreparedNetwork,
+) -> Result<RecordBatch, String> {
     let schema = Arc::new(Schema::new(vec![
         Field::new("origin_id", network.node_kind.data_type(), false),
         Field::new("destination_id", network.node_kind.data_type(), false),
         Field::new("flow", DataType::Float64, false),
+        Field::new("reason", DataType::Utf8, false),
     ]));
+    if reasons.len() != rows.len() {
+        return Err("one unassigned reason per row is needed".to_string());
+    }
     RecordBatch::try_new(
         schema,
         vec![
@@ -914,6 +1299,9 @@ fn demands_batch(rows: &[Demand], network: &PreparedNetwork) -> Result<RecordBat
                 network.node_kind,
             )?,
             float_array(rows.iter().map(|row| row.flow)),
+            Arc::new(StringArray::from_iter_values(
+                reasons.iter().map(|reason| reason.as_str()),
+            )) as ArrayRef,
         ],
     )
     .map_err(|error| error.to_string())
@@ -963,8 +1351,39 @@ fn external_edge_id(network: &PreparedNetwork, id: usize) -> Result<&ExternalId,
         .ok_or_else(|| format!("internal edge id {id} has no external id"))
 }
 
+/// Arrow's `List` and `Utf8` arrays address their contents with 32-bit
+/// offsets, so neither may hold more than this many elements or bytes.
+const MAX_32BIT_OFFSET: usize = i32::MAX as usize;
+
+/// The `edge_path` column: one list of external edge ids per row.
+///
+/// String ids are written as `Utf8`, or as `LargeUtf8` when the ids would
+/// pass the 2 GiB that `Utf8` can address (or the input ids were already
+/// `LargeUtf8`). Path lists with more than `i32::MAX` link ids in total are
+/// an error rather than an overflow.
 fn edge_path_array(rows: &[OdFlow], network: &PreparedNetwork) -> Result<ArrayRef, String> {
-    match network.edge_kind {
+    edge_path_array_with_limit(rows, network, MAX_32BIT_OFFSET)
+}
+
+/// [`edge_path_array`] with the offset limit as a parameter, so tests can
+/// reach it without gigabytes of paths.
+fn edge_path_array_with_limit(
+    rows: &[OdFlow],
+    network: &PreparedNetwork,
+    limit: usize,
+) -> Result<ArrayRef, String> {
+    let total_links = rows.iter().map(|row| row.edge_path.len()).sum::<usize>();
+    if total_links > limit {
+        return Err(format!(
+            "the paths hold {total_links} link ids in total, more than the {limit} \
+             one path table can hold; assign without paths, or in parts"
+        ));
+    }
+    let edge_kind = match network.edge_kind {
+        IdKind::Utf8 if string_path_bytes(rows, network) > limit => IdKind::LargeUtf8,
+        kind => kind,
+    };
+    match edge_kind {
         IdKind::Utf8 => {
             let mut builder = ListBuilder::new(StringBuilder::new());
             for row in rows {
@@ -1146,6 +1565,40 @@ fn external_id_array<'a>(
     }
 }
 
+/// The `edge_index_path` column: one list of link positions (`int32`) per
+/// row, about a quarter the size of string link ids.
+fn index_path_array(rows: &[OdFlow]) -> Result<ArrayRef, String> {
+    let total_links = rows.iter().map(|row| row.edge_path.len()).sum::<usize>();
+    if total_links > MAX_32BIT_OFFSET {
+        return Err(format!(
+            "the paths hold {total_links} link positions in total, more than the \
+             {MAX_32BIT_OFFSET} one path table can hold; assign without paths, or in parts"
+        ));
+    }
+    let mut builder =
+        ListBuilder::with_capacity(Int32Builder::with_capacity(total_links), rows.len());
+    for row in rows {
+        for edge in &row.edge_path {
+            let position = i32::try_from(*edge)
+                .map_err(|_| format!("link position {edge} does not fit in int32"))?;
+            builder.values().append_value(position);
+        }
+        builder.append(true);
+    }
+    Ok(Arc::new(builder.finish()) as ArrayRef)
+}
+
+/// Total bytes of the string edge ids in `rows`' paths.
+fn string_path_bytes(rows: &[OdFlow], network: &PreparedNetwork) -> usize {
+    rows.iter()
+        .flat_map(|row| &row.edge_path)
+        .map(|edge_id| match network.edge_ids.get(*edge_id) {
+            Some(ExternalId::String(value)) => value.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn append_string_id(builder: &mut StringBuilder, value: &ExternalId) -> Result<(), String> {
     match value {
         ExternalId::String(value) => {
@@ -1251,6 +1704,39 @@ fn integer_array(values: impl Iterator<Item = usize>) -> ArrayRef {
     Arc::new(UInt64Array::from(
         values.map(|value| value as u64).collect::<Vec<_>>(),
     )) as ArrayRef
+}
+
+pub fn skim_to_ffi<'py>(
+    py: Python<'py>,
+    pairs: &[(usize, usize)],
+    costs: &[Option<f64>],
+    network: &PreparedNetwork,
+) -> Result<Bound<'py, PyAny>, String> {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("origin_id", network.node_kind.data_type(), false),
+        Field::new("destination_id", network.node_kind.data_type(), false),
+        Field::new("cost", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            external_id_array(
+                pairs
+                    .iter()
+                    .map(|(origin, _)| external_node_id(network, *origin)),
+                network.node_kind,
+            )?,
+            external_id_array(
+                pairs
+                    .iter()
+                    .map(|(_, destination)| external_node_id(network, *destination)),
+                network.node_kind,
+            )?,
+            Arc::new(Float64Array::from(costs.to_vec())) as ArrayRef,
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    batches_to_pyarrow_stream(py, vec![batch])
 }
 
 pub fn shortest_paths_to_ffi<'py>(
@@ -1382,11 +1868,48 @@ mod tests {
         )
         .unwrap();
 
-        let inputs = prepare_disruption_inputs_batches(&[batch], &[1], &mut network).unwrap();
+        let paths = prepare_od_paths_batches(&[batch], &mut network).unwrap();
+        let inputs = paths.for_failed_edges(&[1]);
 
-        assert_eq!(inputs.current_edge_flows, vec![0.0, 7.0, 7.0]);
+        assert_eq!(paths.current_edge_flows(), &[0.0, 7.0, 7.0]);
         assert_eq!(inputs.affected_flows[0].edge_path, vec![1, 2]);
         assert_eq!(inputs.initial_costs_by_od, vec![(0, 1, 8.0)]);
+
+        // The path uses links 1 and 2, so the index reaches it from either,
+        // and failing both must not report it twice.
+        assert_eq!(paths.rows_for_edge(0), Some(&[][..]));
+        assert_eq!(paths.rows_for_edge(1), Some(&[0u32][..]));
+        assert_eq!(paths.rows_for_edge(2), Some(&[0u32][..]));
+        assert_eq!(paths.for_failed_edges(&[1, 2]).affected_flows.len(), 1);
+        assert!(paths.for_failed_edges(&[0]).affected_flows.is_empty());
+    }
+
+    #[test]
+    fn string_paths_widen_rather_than_overflow() {
+        let network = prepare_network_batches(&[string_network_batch()]).unwrap();
+        let rows = vec![OdFlow {
+            origin: 0,
+            destination: 1,
+            flow: 7.0,
+            edge_path: vec![1, 2],
+            cost: 8.0,
+        }];
+        let fits = edge_path_array_with_limit(&rows, &network, 1000).unwrap();
+        assert_eq!(
+            fits.data_type(),
+            &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
+        );
+        // The ids "AC" and "CB" are 4 bytes: past a limit of 3 bytes they go
+        // to LargeUtf8 rather than overflowing.
+        let widened = edge_path_array_with_limit(&rows, &network, 3).unwrap();
+        assert_eq!(
+            widened.data_type(),
+            &DataType::List(Arc::new(Field::new("item", DataType::LargeUtf8, true)))
+        );
+        // Two link ids in all: past a limit of 1, the list offsets would
+        // overflow, which is an error.
+        let error = edge_path_array_with_limit(&rows, &network, 1).unwrap_err();
+        assert!(error.contains("link ids in total"));
     }
 
     #[test]
@@ -1409,6 +1932,8 @@ mod tests {
                 flow: 7.0,
             }],
             unassigned_od: Vec::new(),
+            unassigned_reasons: Vec::new(),
+            report: Default::default(),
         };
 
         let (od_flows, network_flows, _) = allocation_to_batches(&output, &network).unwrap();

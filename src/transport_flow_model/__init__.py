@@ -3,42 +3,76 @@
 from . import datasets, io
 from .assignment import AssignmentResult, Provenance, assign
 from .config import RunConfig, load_config
-from .convergence import link_costs, relative_gap
-from .demand import Demand
+from .constraints import (
+    aggregate_od,
+    calibrate_radiation,
+    common_part_of_commuters,
+    od_fit,
+    scale_to_aggregate,
+)
+from .convergence import ConvergenceWarning, link_costs, relative_gap
+from .costs import BPR, Conical, SpeedFlow, beckmann_objective
+from .demand import Demand, PruneReport
 from .disruption import (
     DisruptionResults,
     LinkDelta,
     Scenario,
+    ScenarioDetail,
     ScenarioResult,
+    SweepResult,
     disrupt,
+    sweep,
 )
 from .model import compute_losses
 from .network import Network
-from .radiation import RadiationModel
+from .paths import LinkPathIndex, paths_to_ids, paths_to_index, sum_link_attributes
+from .radiation import RadiationModel, radiation_flows, radiation_probabilities
 
 try:
-    from ._version import __version__
-except ImportError:  # pragma: no cover - package not built/installed
+    from importlib.metadata import PackageNotFoundError, version
+
+    __version__ = version("nismod-tfm")
+except PackageNotFoundError:  # pragma: no cover - package not installed
     __version__ = "unknown"
 
 __all__ = [
+    "BPR",
     "AssignmentResult",
+    "Conical",
+    "ConvergenceWarning",
     "Demand",
     "DisruptionResults",
     "LinkDelta",
+    "LinkPathIndex",
     "Network",
     "Provenance",
+    "PruneReport",
     "RadiationModel",
     "RunConfig",
     "Scenario",
+    "ScenarioDetail",
     "ScenarioResult",
+    "SpeedFlow",
+    "SweepResult",
     "__version__",
+    "aggregate_od",
     "assign",
+    "beckmann_objective",
+    "calibrate_radiation",
+    "common_part_of_commuters",
     "compute_losses",
     "datasets",
     "disrupt",
     "io",
     "link_costs",
     "load_config",
+    "od_fit",
+    "paths_to_ids",
+    "paths_to_index",
+    "radiation_flows",
+    "radiation_probabilities",
     "relative_gap",
+    "scale_to_aggregate",
+    "sum_link_attributes",
+    "sweep",
 ]
